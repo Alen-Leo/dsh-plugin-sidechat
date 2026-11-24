@@ -8,15 +8,15 @@ DSH plugin that opens **side conversations** in the right Sidebar of the current
 
 ## What it does
 
-- **Header entry** — the speech-bubble button in the conversation header (and the *Side chat* card on the right Sidebar's guide page) opens a start panel with one text field.
+- **Header entry** — the speech-bubble button in the conversation header, right after *More* and before the Sidebar toggle (and the *Side chat* card on the right Sidebar's guide page), opens a start panel with one text field.
 - **First message creates the conversation** — the Host starts a continuable child of the current session through the subagent runtime (provider `sidechat`), seeded with the parent's completed turns (the turn in progress is excluded, like `subagent_fork`). The panel is replaced in place by the conversation tab, which is the shipped subagent-chat view: full transcript, composer, Stop.
 - **Same model, preset, tools, and permission mode** as the parent session (true fork semantics).
 - **Hidden from the workspace** — like every subagent child, DSH keeps it out of the session list. It is listed in the parent session's *subagents* menu (header count) as `Side chat: <first message>`, where it can be reopened or continued.
 - **Close = stop** — closing the tab interrupts a running turn and leaves the child cold; the transcript stays and the conversation remains resumable.
-- **Delete** — the tab's *…* menu offers **Delete side chat**: the transcript directory and its cached projections are removed. Archiving the parent session deletes all of its side conversations the same way.
+- **Delete** — the end of the tab's *…* menu offers **Delete side chat**; a notice asks you to confirm, then the transcript directory and its cached projections are removed. Archiving the parent session deletes all of its side conversations the same way.
 - **Framing** — the child receives one runtime-context note so the model answers directly instead of reporting to a "lead".
 
-Nothing is written until the first message is sent; an untouched start panel leaves no files.
+Nothing is written until the first message is sent; an untouched start panel leaves no files. The start panel says so up front when the session has no completed turn to inherit.
 
 ## Install
 

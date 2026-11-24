@@ -23,7 +23,7 @@ export interface ClientHarness {
   readonly menus: Registration[]
   readonly calls: Array<{ endpoint: string, args: Record<string, unknown> }>
   readonly closed: string[]
-  readonly notices: string[]
+  readonly notices: Array<{ text: string, success: boolean, action?: { label: string, run: () => Promise<void> } }>
   readonly opened: string[]
   /** The outcome every Host call answers with; tests reassign it to exercise failures. */
   rpcResult: { ok: boolean, value?: unknown, error?: { code: string, message: string } }
@@ -48,7 +48,7 @@ export async function loadClient(): Promise<ClientHarness> {
   const menus: Registration[] = []
   const calls: Array<{ endpoint: string, args: Record<string, unknown> }> = []
   const closed: string[] = []
-  const notices: string[] = []
+  const notices: ClientHarness['notices'] = []
   const opened: string[] = []
   const rpcResult: ClientHarness['rpcResult'] = { ok: true, value: { childSessionId: 'child-side' } }
   const byId = {
@@ -89,7 +89,9 @@ export async function loadClient(): Promise<ClientHarness> {
     },
     contextMenus: {
       register: (contribution: Registration) => { menus.push(contribution); return () => {} },
-      notify: (text: string) => { notices.push(text) },
+      notify: (text: string, success = false, action?: { label: string, run: () => Promise<void> }) => {
+        notices.push({ text, success, ...(action === undefined ? {} : { action }) })
+      },
     },
     slots: {
       inject: (_slot: string, register: () => () => void) => register(),

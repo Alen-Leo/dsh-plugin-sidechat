@@ -1,38 +1,51 @@
 /**
- * Browser-half wiring against a recording Client context: the bundle's
- * registrations, the close handler's Host call, and the tab-menu action's
- * visibility and effect.
+ * Browser-half wiring against a recording Client context, with a fresh
+ * context per test: the bundle's registrations, the close handler's Host
+ * call, and the tab-menu action's visibility, position, and two-step deletion.
  * @module dsh-plugin-sidechat/tests/client
  */
 
 import { deepStrictEqual, strictEqual } from 'node:assert'
-import { before, describe, it } from 'node:test'
-import { forkTab, loadClient, sideChatTab, type ClientHarness } from './client-harness.ts'
+import { describe, it } from 'node:test'
+import { forkTab, loadClient, sideChatTab } from './client-harness.ts'
+
+type MenuAction = { id: string, danger?: boolean, separatorBefore?: boolean, run: () => Promise<void> }
+
+/** The delete action the menu offers for `tab` of `sessionId`. */
+async function deleteAction(tab = sideChatTab) {
+  const harness = await loadClient()
+  const menu = harness.menus.find(entry => entry.id === 'sidechat.delete')!
+  const actions = (menu.resolve as (target: unknown) => MenuAction[])({ sessionId: 'session-1', paneId: 'pane-1', tab })
+  return { harness, menu, actions }
+}
 
 describe('client bundle', () => {
-  let harness: ClientHarness
-  before(async () => { harness = await loadClient() })
-
-  it('waits for the services it drives', () => {
+  it('waits for the services it drives', async () => {
+    const harness = await loadClient()
     deepStrictEqual(harness.plugin.inject, ['slots', 'locale', 'sessions', 'sidebarRight', 'sidebarRightTabs', 'connection', 'contextMenus'])
   })
 
-  it('registers the page tab type, its body, and the header utility', () => {
+  it('registers the page tab type, its body, the localized chat title, and the header utility', async () => {
+    const harness = await loadClient()
     const type = harness.registrations.find(entry => entry.name === undefined && entry.kind === 'sidechat')
     strictEqual(type?.id, 'dsh-plugin-sidechat')
+    strictEqual(type?.keepMounted, true)
     deepStrictEqual(
-      (type?.guide as Array<{ id: string, order: number }>).map(entry => `${entry.id}@${entry.order}`),
-      ['sidechat@40'],
+      (type?.guide as Array<{ id: string, order: number, icon: unknown }>).map(entry => `${entry.id}@${entry.order}:${typeof entry.icon}`),
+      ['sidechat@40:function'],
     )
     deepStrictEqual(
       harness.registrations.filter(entry => typeof entry.name === 'string').map(entry => `${entry.name}#${entry.key ?? entry.id}`).sort(),
-      ['conversation.session.header.utilities#sidechat-open', 'sidebar.right.pane.tab#dsh-plugin-sidechat'],
+      [
+        'conversation.session.header.utilities#sidechat-open',
+        'sidebar.right.pane.tab#dsh-plugin-sidechat',
+        'sidebar.right.pane.tab.title#@deepseek-ai/dsh-client-ui-subagent',
+      ],
     )
-    strictEqual(harness.components.has('sidebar.right.pane.tab'), true)
-    strictEqual(harness.components.has('conversation.session.header.utilities'), true)
   })
 
-  it('reports every closed subagent-chat tab to the Host as a stop', () => {
+  it('reports every closed subagent-chat tab to the Host as a stop', async () => {
+    const harness = await loadClient()
     const handler = harness.closeHandlers.get('subagentchat')
     strictEqual(typeof handler, 'function')
     handler!('session-1', sideChatTab)
@@ -40,26 +53,35 @@ describe('client bundle', () => {
     deepStrictEqual(harness.calls, [{ endpoint: 'sidechat/stop', args: { agentId: 'session-1', childSessionId: 'child-side' } }])
   })
 
-  it('offers the delete action only on a side conversation tab', () => {
-    const menu = harness.menus.find(entry => entry.id === 'sidechat.delete')
-    strictEqual(menu?.target, 'tab')
-    const resolve = menu!.resolve as (target: unknown) => Array<{ id: string, danger?: boolean, run?: () => Promise<void> }>
-    const actions = resolve({ sessionId: 'session-1', paneId: 'pane-1', tab: sideChatTab })
+  it('offers the delete action last, separated, and only on a side conversation tab', async () => {
+    const { harness, menu, actions } = await deleteAction()
+    strictEqual(menu.target, 'tab')
+    strictEqual(menu.order, 110)
     strictEqual(actions.length, 1)
     strictEqual(actions[0]!.danger, true)
+    strictEqual(actions[0]!.separatorBefore, true)
+    const resolve = menu.resolve as (target: unknown) => MenuAction[]
     deepStrictEqual(resolve({ sessionId: 'session-1', paneId: 'pane-1', tab: forkTab }), [])
     deepStrictEqual(resolve({ sessionId: 'session-1', paneId: 'pane-1', tab: { ...sideChatTab, kind: 'files' } }), [])
   })
 
-  it('deletes on the Host first, then closes the tab and confirms', async () => {
-    const menu = harness.menus.find(entry => entry.id === 'sidechat.delete')!
-    const actions = (menu.resolve as (target: unknown) => Array<{ run: () => Promise<void> }>)({
-      sessionId: 'session-1', paneId: 'pane-1', tab: sideChatTab,
-    })
-    harness.calls.length = 0
+  it('asks for confirmation before it deletes anything', async () => {
+    const { harness, actions } = await deleteAction()
     await actions[0]!.run()
+    deepStrictEqual(harness.calls, [])
+    deepStrictEqual(harness.closed, [])
+    strictEqual(harness.notices.length, 1)
+    strictEqual(harness.notices[0]!.text, 'menu.delete.confirm')
+    strictEqual(harness.notices[0]!.success, false)
+    strictEqual(harness.notices[0]!.action?.label, 'menu.delete.action')
+  })
+
+  it('deletes on the Host first, then closes the tab and confirms', async () => {
+    const { harness, actions } = await deleteAction()
+    await actions[0]!.run()
+    await harness.notices[0]!.action!.run()
     deepStrictEqual(harness.calls, [{ endpoint: 'sidechat/remove', args: { agentId: 'session-1', childSessionId: 'child-side' } }])
     deepStrictEqual(harness.closed, ['tab-1'])
-    deepStrictEqual(harness.notices, ['notify.deleted'])
+    deepStrictEqual(harness.notices[1], { text: 'notify.deleted', success: true })
   })
 })
