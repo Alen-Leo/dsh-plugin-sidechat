@@ -1,0 +1,181 @@
+/**
+ * Remote service behaviour on a real cordis `Context` with fake Host services.
+ * The tests run against the compiled `lib/` output because Node cannot execute
+ * the decorator syntax the Host source uses.
+ * @module dsh-plugin-sidechat/tests/service
+ */
+
+import { deepStrictEqual, rejects, strictEqual } from 'node:assert'
+import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, it, mock } from 'node:test'
+import { SETTLE_TIMEOUT_MS, SideChatService } from '../lib/service.js'
+import { catalogRow, fakeAgent, installFakes, parentLog, sid, signal, withProvider } from './helpers.ts'
+
+const cleanups: Array<() => Promise<void>> = []
+
+afterEach(async () => {
+  mock.timers.reset()
+  while (cleanups.length > 0) await cleanups.pop()!()
+})
+
+/** Boot the service over fresh fakes with a parent that has `completed` closed turns. */
+async function boot(completed = 2) {
+  const fakes = installFakes()
+  const service = new SideChatService(fakes.ctx)
+  const parent = fakeAgent('parent', parentLog(completed))
+  return { ...fakes, service, parent }
+}
+
+/** Create a side conversation and materialize its transcript below `root`. */
+async function sideChatWithTranscript(fakes: Awaited<ReturnType<typeof boot>>, root: string) {
+  const { childSessionId } = await fakes.service.create(fakes.parent, 'Why exclude the open turn?', signal())
+  const transcript = join(root, childSessionId, 'session.v4.jsonl.zstd')
+  await mkdir(join(root, childSessionId))
+  await Promise.all([
+    writeFile(transcript, 'log'),
+    writeFile(join(root, childSessionId, 'session.lock'), ''),
+  ])
+  fakes.transcripts.set(childSessionId, transcript)
+  return childSessionId
+}
+
+describe('create', () => {
+  it('rejects a blank first message without starting anything', async () => {
+    const fakes = await boot()
+    await rejects(fakes.service.create(fakes.parent, '   \n ', signal()), { code: 'sidechat/invalid-prompt' })
+    strictEqual(fakes.calls.starts.length, 0)
+  })
+
+  it('rejects a session without a completed turn', async () => {
+    const fakes = await boot(0)
+    await rejects(fakes.service.create(fakes.parent, 'hello', signal()), { code: 'sidechat/no-context' })
+    strictEqual(fakes.calls.starts.length, 0)
+  })
+
+  it('starts a caller-delivered fork child labelled with the first message', async () => {
+    const fakes = await boot()
+    const { childSessionId } = await fakes.service.create(fakes.parent, '  Why exclude the open turn? ', signal())
+    const start = fakes.calls.starts[0]!
+    strictEqual(start.provider, 'sidechat')
+    strictEqual(start.parent, fakes.parent)
+    strictEqual(start.delivery, 'caller')
+    strictEqual(start.label, 'Side chat: Why exclude the open turn?')
+    deepStrictEqual(start.prompt, [{ type: 'text', text: 'Why exclude the open turn?' }])
+    strictEqual(childSessionId, 'child-1')
+  })
+})
+
+describe('stop', () => {
+  it('ignores children of other backends', async () => {
+    const fakes = await boot()
+    const childId = await fakes.service.create(fakes.parent, 'hi', signal()).then(created => created.childSessionId)
+    withProvider(fakes, childId, 'fork')
+    await fakes.service.stop(fakes.parent, childId, signal())
+    strictEqual(fakes.calls.interrupts.length, 0)
+  })
+
+  it('ignores children of another parent', async () => {
+    const fakes = await boot()
+    const childId = await fakes.service.create(fakes.parent, 'hi', signal()).then(created => created.childSessionId)
+    await fakes.service.stop(fakeAgent('someone-else', parentLog(1)), childId, signal())
+    strictEqual(fakes.calls.interrupts.length, 0)
+  })
+
+  it('interrupts a running side conversation and waits for its agent to leave', async () => {
+    const fakes = await boot()
+    const childId = await fakes.service.create(fakes.parent, 'hi', signal()).then(created => created.childSessionId)
+    await fakes.service.stop(fakes.parent, childId, signal())
+    deepStrictEqual(fakes.calls.interrupts, [childId])
+    strictEqual(fakes.live.has(childId), false)
+    strictEqual(fakes.transcripts.has(childId), true, 'the transcript stays')
+    strictEqual(fakes.calls.cacheDeletes.length, 0)
+  })
+
+  it('needs nothing for a cold side conversation', async () => {
+    const fakes = await boot()
+    const childId = await fakes.service.create(fakes.parent, 'hi', signal()).then(created => created.childSessionId)
+    fakes.live.delete(childId)
+    await fakes.service.stop(fakes.parent, childId, signal())
+    strictEqual(fakes.calls.interrupts.length, 0)
+  })
+
+  it('gives up when the interrupted conversation keeps running', async () => {
+    mock.timers.enable({ apis: ['setTimeout'] })
+    const fakes = await boot()
+    const childId = await fakes.service.create(fakes.parent, 'hi', signal()).then(created => created.childSessionId)
+    // This child ignores the interrupt: pending inbox work would keep it resident.
+    fakes.interruptImmune.add(childId)
+    const stopping = fakes.service.stop(fakes.parent, childId, signal())
+    while (fakes.calls.interrupts.length === 0) await new Promise(resolve => setImmediate(resolve))
+    mock.timers.tick(SETTLE_TIMEOUT_MS)
+    await rejects(stopping, { code: 'sidechat/busy' })
+    strictEqual(fakes.calls.interrupts.length, 1)
+  })
+})
+
+describe('remove', () => {
+  it('refuses children that are not side conversations of the session', async () => {
+    const fakes = await boot()
+    const childId = await fakes.service.create(fakes.parent, 'hi', signal()).then(created => created.childSessionId)
+    withProvider(fakes, childId, 'fork')
+    await rejects(fakes.service.remove(fakes.parent, childId, signal()), { code: 'sidechat/not-side-chat' })
+    strictEqual(fakes.calls.cacheDeletes.length, 0)
+  })
+
+  it('settles the conversation, then deletes the transcript directory and the cached projections', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'sidechat-'))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const fakes = await boot()
+    const childId = await sideChatWithTranscript(fakes, root)
+
+    await fakes.service.remove(fakes.parent, childId, signal())
+
+    deepStrictEqual(fakes.calls.interrupts, [childId])
+    await rejects(access(join(root, childId)))
+    deepStrictEqual(fakes.calls.cacheDeletes, [childId])
+  })
+})
+
+describe('removeArchived', () => {
+  it('deletes every direct side conversation and leaves other children alone', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'sidechat-'))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const fakes = await boot()
+    const first = await sideChatWithTranscript(fakes, root)
+    const second = await sideChatWithTranscript(fakes, root)
+    const fork = await sideChatWithTranscript(fakes, root)
+    withProvider(fakes, fork, 'fork')
+    fakes.live.clear()
+    fakes.catalogs.set(sid('parent'), [
+      catalogRow('parent', first),
+      catalogRow('parent', fork, 'task'),
+      catalogRow('parent', second),
+      { ...catalogRow('nested', 'grandchild'), depth: 2 },
+    ])
+
+    await fakes.service.removeArchived(sid('parent'))
+
+    await rejects(access(join(root, first)))
+    await rejects(access(join(root, second)))
+    await access(join(root, fork))
+    deepStrictEqual(fakes.calls.cacheDeletes.sort(), [first, second])
+  })
+
+  it('continues past a child whose deletion fails', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'sidechat-'))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const fakes = await boot()
+    const first = await sideChatWithTranscript(fakes, root)
+    const second = await sideChatWithTranscript(fakes, root)
+    fakes.live.clear()
+    // The projection-cache delete fails for `first` only.
+    fakes.cacheFailures.add(first)
+    fakes.catalogs.set(sid('parent'), [catalogRow('parent', first), catalogRow('parent', second)])
+
+    await fakes.service.removeArchived(sid('parent'))
+
+    await rejects(access(join(root, second)))
+  })
+})

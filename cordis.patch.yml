@@ -1,0 +1,7 @@
+# dsh-plugin-sidechat bundle layer: inserts the plugin row. The Host half
+# registers the `sidechat` subagent provider and the `sidechat` Remote service;
+# the browser half (package export `./client`) contributes the right-sidebar
+# tab type, the header entry, and the tab-menu delete action.
+- insert:
+    - id: sidechat
+      name: dsh-plugin-sidechat

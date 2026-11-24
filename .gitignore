@@ -1,0 +1,31 @@
+# Dependencies
+node_modules/
+
+# Secrets & credentials — never commit
+.env
+.env.*
+*.key
+*.pem
+
+# Logs
+*.log
+logs/
+
+# Build output & coverage
+dist/
+coverage/
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Misc caches
+.cache/
+*.tsbuildinfo
+
+# Local pnpm store (created when the global store cannot hard-link)
+.pnpm-store/

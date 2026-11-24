@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Side chat",
+    "description": "Opens side conversations in the right sidebar that inherit the current session's context. They stay out of the workspace list; closing the tab stops a side chat, deleting it from the tab menu or archiving the session removes its files."
+  }
+}

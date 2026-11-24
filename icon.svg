@@ -1,0 +1,30 @@
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <!--
+    dsh-plugin-sidechat icon: two overlapping speech bubbles (a side conversation).
+    Adapted from Lucide "messages-square" (https://lucide.dev/icons/messages-square):
+    filled front bubble, 36x36 canvas, project palette.
+
+    ISC License
+    Copyright (c) 2026 Lucide Icons and Contributors
+    https://github.com/lucide-icons/lucide/blob/main/LICENSE
+
+    Permission to use, copy, modify, and/or distribute this software for any
+    purpose with or without fee is hereby granted, provided that the above
+    copyright notice and this permission notice appear in all copies.
+    THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+    WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+    MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+    ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+    WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+    ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+    OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+  -->
+  <path d="M16 10V9a3 3 0 0 1 3-3h9a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3h-1v4l-4-4h-3" stroke="#3F77D8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M22 14a3 3 0 0 0-3-3H9a3 3 0 0 0-3 3v7a3 3 0 0 0 3 3h1v4l4-4h5a3 3 0 0 0 3-3v-7z" fill="url(#sidechat-bubble)" />
+  <defs>
+    <linearGradient id="sidechat-bubble" x1="6" y1="11" x2="22" y2="28" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#67C7FE" />
+      <stop offset="1" stop-color="#3F77D8" />
+    </linearGradient>
+  </defs>
+</svg>
