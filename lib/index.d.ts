@@ -3,8 +3,9 @@
  *
  * Registers the `sidechat` subagent backend (continuable fork children seeded
  * with the parent's completed turns), the `sidechat` Remote service the browser
- * half drives, and the two Host hooks that keep side conversations framed for
- * the model and cleaned up when their parent session is archived.
+ * half drives, and the Host hooks that keep side conversations framed for the
+ * model, silent in the parent's transcript, and cleaned up when their parent
+ * session is archived.
  * @module dsh-plugin-sidechat
  */
 import type { Context } from '@deepseek-ai/cordis';

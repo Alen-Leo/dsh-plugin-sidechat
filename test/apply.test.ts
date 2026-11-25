@@ -1,11 +1,15 @@
 /**
  * Composition tests on a real cordis `Context`: provider registration,
- * per-agent framing, and the archive sweep wired through `apply`.
+ * per-agent framing, the parent's settlement filter, and the archive
+ * sweep wired through `apply`.
  * @module dsh-plugin-sidechat/tests/apply
  */
 
 import { deepStrictEqual, strictEqual } from 'node:assert'
 import { describe, it } from 'node:test'
+import type { Context } from '@deepseek-ai/cordis'
+import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
+import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { SubagentRunInfo } from '@deepseek-ai/dsh-subagent'
 import * as sidechat from '../lib/index.js'
 import { SIDECHAT_CONTEXT } from '../lib/provider.js'
@@ -13,6 +17,20 @@ import { catalogRow, fakeAgent, installFakes, parentLog, sid, signal } from './h
 
 const started = (provider: string, id: string): SubagentRunInfo =>
   ({ runId: `run-${id}`, provider, parentSessionId: sid('parent'), id: sid(id), local: true }) as SubagentRunInfo
+
+/** The runtime's settlement notice of child `sender`, as the manager delivers it to the parent. */
+const settlement = (sender: string): UserMessage => ({
+  id: `notice-${sender}`,
+  source: { kind: 'subagent-settled', form: 'notice', summary: 'finished', stopReason: 'completed', senderSessionId: sid(sender) },
+} as unknown as UserMessage)
+
+/** A parent step claiming `messages`, shaped as the agent loop proposes it. */
+const proposed = (agent: Agent, messages: UserMessage[]) =>
+  ({ agent, messages, turn: 2, step: 1, signal: signal(), modelSelection: { provider: 'p', model: 'm' } as never })
+
+/** Dispatch `messages` claimed by `agent` over the loop's own fallback: enter with the claimed messages. */
+const step = (ctx: Context, agent: Agent, messages: UserMessage[]): Promise<PreStepDecision> =>
+  ctx.waterfall('agent/pre-step', proposed(agent, messages), () => Promise.resolve({ kind: 'enter', messages }))
 
 describe('apply', () => {
   it('registers the sidechat provider and service for the plugin lifetime', async () => {
@@ -36,6 +54,27 @@ describe('apply', () => {
     deepStrictEqual(fakes.contexts, [{ name: 'sidechat:framing', text: SIDECHAT_CONTEXT }])
     await fiber.dispose()
     deepStrictEqual(fakes.contexts, [])
+  })
+
+  it('keeps the main conversation\'s steps free of side conversations\' settlement notices', async () => {
+    const fakes = installFakes()
+    const fiber = await fakes.ctx.plugin(sidechat)
+    const parent = fakeAgent('parent', parentLog(1))
+    fakes.live.set(sid('parent'), parent)
+    fakes.live.set(sid('child-1'), fakeAgent('child-1', [], fakes.ctx))
+    fakes.live.set(sid('child-2'), fakeAgent('child-2', [], fakes.ctx))
+    await fakes.ctx.parallel('subagent/start', started('sidechat', 'child-1'))
+    await fakes.ctx.parallel('subagent/start', started('fork', 'child-2'))
+    const side = settlement('child-1')
+    const fork = settlement('child-2')
+
+    // The side conversation's notice claims a turn of the main session: the step enters empty.
+    deepStrictEqual(await step(fakes.ctx, parent, [side]), { kind: 'enter', messages: [] })
+    // Any other subagent's notice is the main session's to hear.
+    deepStrictEqual(await step(fakes.ctx, parent, [fork]), { kind: 'enter', messages: [fork] })
+
+    await fiber.dispose()
+    deepStrictEqual(await step(fakes.ctx, parent, [side]), { kind: 'enter', messages: [side] })
   })
 
   it('deletes the side conversations of an archived session', async () => {

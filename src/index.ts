@@ -3,14 +3,16 @@
  *
  * Registers the `sidechat` subagent backend (continuable fork children seeded
  * with the parent's completed turns), the `sidechat` Remote service the browser
- * half drives, and the two Host hooks that keep side conversations framed for
- * the model and cleaned up when their parent session is archived.
+ * half drives, and the Host hooks that keep side conversations framed for the
+ * model, silent in the parent's transcript, and cleaned up when their parent
+ * session is archived.
  * @module dsh-plugin-sidechat
  */
 
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-workspace'
 import type { SessionId } from '@deepseek-ai/dsh-session'
+import { withoutSideChatNotices } from './notices.ts'
 import { SIDECHAT_CONTEXT, SIDECHAT_PROVIDER, sideChatProvider } from './provider.ts'
 import { SideChatService } from './service.ts'
 
@@ -29,8 +31,12 @@ export function apply(ctx: Context): void {
   // with the agent) and also held here, because unloading this plugin does
   // not dispose agent contexts by itself.
   const framings = new Map<SessionId, () => void>()
+  // Every side conversation seen starting, live or cold: the settlement
+  // filter below needs a cold child's id before its turn ends.
+  const sideChats = new Set<SessionId>()
   ctx.on('subagent/start', (info) => {
     if (info.provider !== SIDECHAT_PROVIDER) return
+    sideChats.add(info.id)
     const child = ctx.agents.get(info.id)
     if (child === undefined) return
     framings.set(info.id, child.ctx.effect(
@@ -47,6 +53,10 @@ export function apply(ctx: Context): void {
     for (const dispose of framings.values()) dispose()
     framings.clear()
   }, 'sidechat: framing owners')
+
+  // The main conversation never hears that a side conversation finished: a
+  // resumed side conversation is parent-delivered in the runtime's eyes.
+  ctx.on('agent/pre-step', (payload, next) => withoutSideChatNotices(sideChats, payload, next))
 
   ctx.on('workspace/session-archived', ({ sessionId }) => service.removeArchived(sessionId))
 }
