@@ -22,7 +22,7 @@ async function deleteAction(tab = sideChatTab) {
 describe('client bundle', () => {
   it('waits for the services it drives', async () => {
     const harness = await loadClient()
-    deepStrictEqual(harness.plugin.inject, ['slots', 'locale', 'sessions', 'sidebarRight', 'sidebarRightTabs', 'connection', 'contextMenus'])
+    deepStrictEqual(harness.plugin.inject, ['slots', 'locale', 'sessions', 'conversation', 'sidebarRight', 'sidebarRightTabs', 'connection', 'contextMenus'])
   })
 
   it('registers the page tab type, its body, the localized chat title, and the header utility', async () => {
@@ -37,6 +37,7 @@ describe('client bundle', () => {
     deepStrictEqual(
       harness.registrations.filter(entry => typeof entry.name === 'string').map(entry => `${entry.name}#${entry.key ?? entry.id}`).sort(),
       [
+        'conversation.chat.text-interaction#quote',
         'conversation.session.header.utilities#sidechat-open',
         'sidebar.right.pane.tab#dsh-plugin-sidechat',
         'sidebar.right.pane.tab.title#@deepseek-ai/dsh-client-ui-subagent',
@@ -51,6 +52,21 @@ describe('client bundle', () => {
     handler!('session-1', sideChatTab)
     handler!('session-1', { id: 'tab-3', kind: 'subagentchat', contentId: 'dsh-resource://file/session/x/a.md' })
     deepStrictEqual(harness.calls, [{ endpoint: 'sidechat/stop', args: { agentId: 'session-1', childSessionId: 'child-side' } }])
+  })
+
+  it('reads the preset catalog once for the start panel\'s read-only permission chip', async () => {
+    const harness = await loadClient()
+    const registration = harness.registrations.find(entry => entry.name === 'sidebar.right.pane.tab')!
+    const inject = (registration.inject as (sessionId: string) => {
+      loadPermissionNames: () => void
+      hooks: { permissionNames: { getSnapshot: () => Map<string, string> } }
+    })('session-1')
+    harness.rpcResult = { ok: true, value: { options: [{ value: 'workspace-write', name: 'Workspace Write' }] } }
+    inject.loadPermissionNames()
+    inject.loadPermissionNames()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    deepStrictEqual(harness.calls.map(call => call.endpoint), ['permissionPresets/catalog'])
+    strictEqual(inject.hooks.permissionNames.getSnapshot().get('workspace-write'), 'Workspace Write')
   })
 
   it('offers the delete action last, separated, and only on a side conversation tab', async () => {

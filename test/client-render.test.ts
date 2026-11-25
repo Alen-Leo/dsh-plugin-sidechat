@@ -33,18 +33,45 @@ interface Panel {
   readonly button: ReactTestInstance
 }
 
+/** The session projections a start panel reads read-only, as the composer meter does. */
+interface Projections {
+  contextPressure?: { pressureTokens?: number, projectedTokens?: number, contextWindow?: number }
+  permissions?: { currentValue: string }
+}
+
+/** Address a start panel is opened at when its tab is the page occurrence. */
+const PAGE_ADDRESS = 'dsh-resource://page/sidechat'
+
 async function mountPanel(options: {
   session?: { blank?: boolean, awaitingFirstTurn?: boolean }
   create?: (text: string) => Promise<Outcome>
+  harness?: ClientHarness
+  projections?: Projections
+  /** Preset display names the process catalog would report, by value. */
+  presetNames?: Map<string, string>
+  /** Record whether the panel asked for the catalog once. */
+  loads?: { count: number }
+  /** The occurrence's address: where quotes for this panel are filed. */
+  contentId?: string
 } = {}): Promise<Panel> {
-  const harness = await loadClient()
+  const harness = options.harness ?? await loadClient()
   const created: string[] = []
   const opened: Array<{ address: string, options: unknown }> = []
+  const presetNames = options.presetNames ?? new Map<string, string>()
   const renderer = await mount(harness.components.get('sidebar.right.pane.tab')!, {
     sessionId: 'session-1',
     useSession: (selector: (snapshot: object) => unknown) => selector({ blank: false, awaitingFirstTurn: false, ...options.session }),
+    useProjection: (key: keyof Projections) => (options.projections ?? {})[key],
+    usePermissionNames: (selector: (names: Map<string, string>) => unknown) => selector(presetNames),
+    loadPermissionNames: () => {
+      if (options.loads !== undefined) options.loads.count += 1
+    },
     useTabInfo: () => ({
-      tab: { visible: true, actions: { openResource: (address: string, options: unknown) => { opened.push({ address, options }) } } },
+      tab: {
+        visible: true,
+        contentId: options.contentId ?? PAGE_ADDRESS,
+        actions: { openResource: (address: string, options: unknown) => { opened.push({ address, options }) } },
+      },
     }),
     t,
     create: async (text: string) => {
@@ -53,13 +80,16 @@ async function mountPanel(options: {
     },
   })
   const textarea = () => renderer.root.findByType('textarea')
-  const button = () => renderer.root.findByType('button')
+  const button = () => renderer.root.findByProps({ className: 'dsh-sidechat-send' })
   return {
     renderer, harness, created, opened,
     get textarea() { return textarea() },
     get button() { return button() },
   }
 }
+
+/** The quote cards the start panel shows, in order. */
+const quoteCards = (panel: Panel) => panel.renderer.root.findAllByProps({ 'data-quote-preview': '' })
 
 const type = (panel: Panel, value: string) => act(async () => { panel.textarea.props.onChange({ target: { value } }) })
 const clickSend = (panel: Panel) => act(async () => { await panel.button.props.onClick() })
@@ -104,12 +134,50 @@ describe('start panel', () => {
       await Promise.resolve()
     })
     strictEqual(panel.button.props['aria-busy'], 'true')
-    strictEqual(panel.button.children.join(''), 'start.creating')
+    strictEqual(panel.button.props['aria-label'], 'start.creating')
+    strictEqual(panel.renderer.root.findAllByProps({ className: 'dsh-sidechat-spin' }).length, 1)
     strictEqual(panel.textarea.props.readOnly, true)
     strictEqual(panel.button.props.disabled, true)
     release({ ok: true, value: { childSessionId: 'child-side' } })
     await act(async () => { await submission })
     strictEqual(panel.opened.length, 1)
+  })
+
+  it('sends with the composer\'s arrow, beside the inherited permission and context', async () => {
+    const loads = { count: 0 }
+    const panel = await mountPanel({
+      loads,
+      projections: { contextPressure: { pressureTokens: 30_000, contextWindow: 200_000 }, permissions: { currentValue: 'workspace-write' } },
+    })
+    // The arrow control carries no label text, only its accessible name.
+    strictEqual(panel.renderer.root.findAllByProps({ className: 'dsh-sidechat-send-glyph' }).length, 1)
+    strictEqual(panel.button.props['aria-label'], 'start.send')
+    // The permission chip reads the parent's preset with the composer's wording and glyph.
+    const chip = panel.renderer.root.findByProps({ className: 'dsh-sidechat-permission' })
+    strictEqual(panel.renderer.root.findByProps({ className: 'dsh-sidechat-permission-label' }).children.join(''), 'preset.workspaceWrite')
+    strictEqual(chip.props['aria-label'], 'permission.follows')
+    strictEqual(panel.renderer.root.findAllByProps({ 'data-glyph': 'workspace-write' }).length, 1)
+    // The context reading matches the composer meter: 30k of a 200k window.
+    strictEqual(panel.renderer.root.findByProps({ className: 'dsh-sidechat-context' }).props['aria-label'], 'context.inherited:{"percent":"15"}')
+    strictEqual(panel.renderer.root.findAllByProps({ className: 'dsh-sidechat-ring-fill' }).length, 1)
+    strictEqual(loads.count, 1)
+  })
+
+  it('labels a preset the deployment renamed with its own name and no glyph', async () => {
+    const panel = await mountPanel({
+      projections: { permissions: { currentValue: 'acme-locked' } },
+      presetNames: new Map([['acme-locked', 'Acme Locked']]),
+    })
+    strictEqual(panel.renderer.root.findByProps({ className: 'dsh-sidechat-permission-label' }).children.join(''), 'Acme Locked')
+    strictEqual(panel.renderer.root.findAllByProps({ 'data-glyph': 'acme-locked' }).length, 0)
+  })
+
+  it('falls back to the derived value when the catalog has no name, and shows no readings without projections', async () => {
+    const derived = await mountPanel({ projections: { permissions: { currentValue: 'custom' } } })
+    strictEqual(derived.renderer.root.findByProps({ className: 'dsh-sidechat-permission-label' }).children.join(''), 'Custom')
+    const bare = await mountPanel()
+    strictEqual(bare.renderer.root.findAllByProps({ className: 'dsh-sidechat-permission' }).length, 0)
+    strictEqual(bare.renderer.root.findAllByProps({ className: 'dsh-sidechat-context' }).length, 0)
   })
 
   it('sends on Enter but keeps Shift+Enter for a new line', async () => {
@@ -200,5 +268,189 @@ describe('tab title', () => {
 
   it('keeps the captured title for any other subagent conversation', async () => {
     strictEqual(JSON.stringify(await title(forkTab)), '"captured title"')
+  })
+})
+
+describe('text-selection popup', () => {
+  type Session = { removed?: boolean, subagent?: null | { address: { mode: string } } }
+
+  /** One mounted popup over `harness`, with its surface verbs and composer action recorded. */
+  async function mountPopup(
+    harness: ClientHarness,
+    options: { session?: Session, selected?: string | null, accepts?: boolean } = {},
+  ) {
+    const verbs: string[] = []
+    const quotes: string[] = []
+    const injected = (harness.registrations.find(entry => entry.name === 'conversation.chat.text-interaction')!.inject as () => { openSideChat: (sessionId: string, text: string) => void })()
+    const renderer = await mount(harness.components.get('conversation.chat.text-interaction')!, {
+      sessionId: 'session-1',
+      useSession: (selector: (snapshot: Session) => unknown) => selector({ removed: false, subagent: null, ...options.session }),
+      readText: () => options.selected === undefined ? 'the answer is 42' : options.selected,
+      dismiss: () => { verbs.push('dismiss') },
+      clearSelection: () => { verbs.push('clearSelection') },
+      inputActions: { insertQuote: (text: string) => { quotes.push(text); return options.accepts ?? true } },
+      openSideChat: (sessionId: string, text: string) => { injected.openSideChat(sessionId, text) },
+      t,
+    })
+    const actions = () => renderer.root.findAllByType('button')
+    const click = async (index: number) => { await act(async () => { actions()[index]!.props.onClick() }) }
+    return { renderer, verbs, quotes, actions, click }
+  }
+
+  it('offers both actions in place of the shipped Quote action, as one pill', async () => {
+    const popup = await mountPopup(await loadClient())
+    deepStrictEqual(popup.actions().map(button => button.children.join('')), ['quote.add', 'quote.sidechat'])
+    strictEqual(popup.renderer.root.findAllByProps({ className: 'dsh-sidechat-quote' }).length, 1)
+    strictEqual(popup.renderer.root.findAllByProps({ className: 'dsh-sidechat-quote-divider' }).length, 1)
+  })
+
+  it('offers no side-chat action inside a subagent conversation', async () => {
+    const popup = await mountPopup(await loadClient(), { session: { subagent: { address: { mode: 'continuable' } } } })
+    deepStrictEqual(popup.actions().map(button => button.children.join('')), ['quote.add'])
+    strictEqual(popup.renderer.root.findAllByProps({ className: 'dsh-sidechat-quote-divider' }).length, 0)
+  })
+
+  it('quotes into this conversation as the shipped action did, then clears the selection and dismisses', async () => {
+    const popup = await mountPopup(await loadClient())
+    await popup.click(0)
+    deepStrictEqual(popup.quotes, ['the answer is 42'])
+    deepStrictEqual(popup.verbs, ['clearSelection', 'dismiss'])
+  })
+
+  it('keeps the selection and the surface when the composer refuses the quote', async () => {
+    const popup = await mountPopup(await loadClient(), { accepts: false })
+    await popup.click(0)
+    deepStrictEqual(popup.verbs, [])
+  })
+
+  it('only dismisses when the selection is gone', async () => {
+    const popup = await mountPopup(await loadClient(), { selected: null })
+    await popup.click(1)
+    deepStrictEqual(popup.verbs, ['dismiss'])
+    deepStrictEqual(popup.renderer.root.findAllByType('button').length, 2)
+  })
+
+  it('hides, and dismisses the surface, where the shipped action hid', async () => {
+    const harness = await loadClient()
+    for (const session of [{ removed: true }, { subagent: { address: { mode: 'one-shot' } } }, { subagent: { address: { mode: 'unknown' } } }]) {
+      const popup = await mountPopup(harness, { session })
+      strictEqual(popup.renderer.toJSON(), null)
+      deepStrictEqual(popup.verbs, ['dismiss'])
+    }
+  })
+
+  it('opens a fresh start-panel occurrence with the selection as its quote card', async () => {
+    const harness = await loadClient()
+    const popup = await mountPopup(harness)
+    await popup.click(1)
+    // A page would be revealed instead of opened; the quote needs its own occurrence.
+    deepStrictEqual(harness.opened, [])
+    strictEqual(harness.openedResources.length, 1)
+    const address = harness.openedResources[0]!.address
+    strictEqual(address.startsWith('dsh-resource://sidechat/open/'), true)
+    deepStrictEqual(harness.openedResources[0]!.options, { kind: 'sidechat', revealIfOpened: false })
+    deepStrictEqual(popup.verbs, ['clearSelection', 'dismiss'])
+    const panel = await mountPanel({ harness, contentId: address })
+    await type(panel, 'earlier draft')
+    deepStrictEqual(quoteCards(panel).map(card => card.props['data-quote-text']), ['the answer is 42'])
+    strictEqual(panel.textarea.props.value, 'earlier draft')
+    await clickSend(panel)
+    deepStrictEqual(panel.created, ['> the answer is 42\n\nearlier draft'])
+    // Taken once: nothing stays filed for a panel mounted at the same address.
+    strictEqual(quoteCards(await mountPanel({ harness, contentId: address })).length, 0)
+  })
+
+  it('keeps a multi-line selection in one card and sends the composer\'s blockquote', async () => {
+    const harness = await loadClient()
+    const popup = await mountPopup(harness, { selected: 'first\r\nsecond\n\nthird' })
+    await popup.click(1)
+    const panel = await mountPanel({ harness, contentId: harness.openedResources[0]!.address })
+    deepStrictEqual(quoteCards(panel).map(card => card.props['data-quote-text']), ['first\r\nsecond\n\nthird'])
+    await clickSend(panel)
+    deepStrictEqual(panel.created, ['> first\n> second\n> \n> third'])
+  })
+
+  it('joins several quotes in order in the start panel already showing', async () => {
+    const harness = await loadClient()
+    // The panel is the Sidebar's open page: quoting again builds the same conversation.
+    harness.open.tab = { id: 'tab-panel', kind: 'sidechat', contentId: PAGE_ADDRESS }
+    const panel = await mountPanel({ harness, contentId: PAGE_ADDRESS })
+    await mountPopup(harness, { selected: 'alpha' }).then(popup => popup.click(1))
+    await mountPopup(harness, { selected: 'beta' }).then(popup => popup.click(1))
+    strictEqual(harness.openedResources.length, 0)
+    strictEqual(quoteCards(panel).length, 2)
+    await type(panel, 'why?')
+    await clickSend(panel)
+    deepStrictEqual(panel.created, ['> alpha\n\n> beta\n\nwhy?'])
+  })
+
+  it('quotes into the side conversation the Sidebar currently shows, without opening a panel', async () => {
+    const harness = await loadClient()
+    harness.open.tab = sideChatTab
+    const popup = await mountPopup(harness)
+    await popup.click(1)
+    deepStrictEqual(harness.quotes, ['the answer is 42'])
+    deepStrictEqual(harness.opened, [])
+    deepStrictEqual(harness.openedResources, [])
+    deepStrictEqual(popup.verbs, ['clearSelection', 'dismiss'])
+  })
+
+  it('expands a collapsed Sidebar before quoting into the open side conversation', async () => {
+    const harness = await loadClient()
+    harness.open.tab = sideChatTab
+    harness.open.expanded = false
+    const popup = await mountPopup(harness)
+    await popup.click(1)
+    deepStrictEqual(harness.toggled, ['expand'])
+    deepStrictEqual(harness.quotes, ['the answer is 42'])
+  })
+
+  it('opens a new side conversation when the open page is a file view', async () => {
+    const harness = await loadClient()
+    harness.open.tab = { id: 'tab-file', kind: 'files', contentId: 'dsh-resource://file/session/x/a.md' }
+    const popup = await mountPopup(harness)
+    await popup.click(1)
+    deepStrictEqual(harness.quotes, [])
+    deepStrictEqual(harness.opened, [])
+    strictEqual(harness.openedResources.length, 1)
+    deepStrictEqual(
+      quoteCards(await mountPanel({ harness, contentId: harness.openedResources[0]!.address })).map(card => card.props['data-quote-text']),
+      ['the answer is 42'],
+    )
+  })
+
+  it('opens a new side conversation when the open page is another subagent\'s chat', async () => {
+    const harness = await loadClient()
+    harness.open.tab = forkTab
+    const popup = await mountPopup(harness)
+    await popup.click(1)
+    deepStrictEqual(harness.quotes, [])
+    deepStrictEqual(harness.opened, [])
+    strictEqual(harness.openedResources.length, 1)
+  })
+
+  it('falls back to the start panel when the open side conversation refuses the quote', async () => {
+    const harness = await loadClient()
+    harness.open.tab = sideChatTab
+    harness.open.acceptsQuote = false
+    const popup = await mountPopup(harness)
+    await popup.click(1)
+    deepStrictEqual(harness.quotes, [])
+    deepStrictEqual(harness.opened, [])
+    strictEqual(harness.openedResources.length, 1)
+    strictEqual(quoteCards(await mountPanel({ harness, contentId: harness.openedResources[0]!.address })).length, 1)
+  })
+
+  it('removes a quote card without touching the question', async () => {
+    const harness = await loadClient()
+    await mountPopup(harness).then(popup => popup.click(1))
+    const panel = await mountPanel({ harness, contentId: harness.openedResources[0]!.address })
+    await type(panel, 'keep me')
+    strictEqual(quoteCards(panel).length, 1)
+    await act(async () => { panel.renderer.root.findByProps({ 'data-remove-quote': '' }).props.onClick() })
+    strictEqual(quoteCards(panel).length, 0)
+    strictEqual(panel.textarea.props.value, 'keep me')
+    await clickSend(panel)
+    deepStrictEqual(panel.created, ['keep me'])
   })
 })

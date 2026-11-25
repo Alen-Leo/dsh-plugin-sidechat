@@ -14,6 +14,26 @@ export interface Registration {
 
 export type TestTab = { id: string, kind?: string, contentId: string }
 
+/**
+ * The platform seed module `@deepseek-ai/dsh-client-ui-primitives` a Client
+ * half may require: inert stand-ins keep the bundle renderable off-page.
+ */
+const primitives = {
+  Tooltip: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children),
+  QuotePreview: ({ text, removal }: { text: string, removal?: { label: string, onRemove: () => void } }) => React.createElement('span', {
+    'data-quote-preview': '',
+    'data-quote-text': text,
+  }, removal === undefined
+    ? null
+    : React.createElement('button', {
+      type: 'button', 'data-remove-quote': '', 'aria-label': removal.label, onClick: () => { removal.onRemove() },
+    })),
+  PermissionIconReadOnlyRegular: () => React.createElement('svg', { 'data-glyph': 'read-only' }),
+  PermissionIconWorkspaceWriteRegular: () => React.createElement('svg', { 'data-glyph': 'workspace-write' }),
+  PermissionIconFullAccessRegular: () => React.createElement('svg', { 'data-glyph': 'full-access' }),
+  PermissionIconAutoReviewRegular: () => React.createElement('svg', { 'data-glyph': 'auto' }),
+}
+
 export interface ClientHarness {
   readonly plugin: { inject: string[], apply: (ctx: unknown) => void }
   readonly registrations: Registration[]
@@ -25,6 +45,16 @@ export interface ClientHarness {
   readonly closed: string[]
   readonly notices: Array<{ text: string, success: boolean, action?: { label: string, run: () => Promise<void> } }>
   readonly opened: string[]
+  /** State and recordings for the "Sidebar's open page" quoting path. */
+  readonly open: { tab: TestTab | undefined, expanded: boolean, acceptsQuote: boolean }
+  /** Excerpts the open side conversation's composer accepted. */
+  readonly quotes: string[]
+  /** Tab ids focused through `sidebarRight.focus`. */
+  readonly focused: string[]
+  /** Calls to `sidebarRight.toggleExpanded`. */
+  readonly toggled: string[]
+  /** Resource occurrences the bundle opened through `sidebarRight.openResource`. */
+  readonly openedResources: Array<{ address: string, options: unknown }>
   /** The outcome every Host call answers with; tests reassign it to exercise failures. */
   rpcResult: { ok: boolean, value?: unknown, error?: { code: string, message: string } }
 }
@@ -50,7 +80,13 @@ export async function loadClient(): Promise<ClientHarness> {
   const closed: string[] = []
   const notices: ClientHarness['notices'] = []
   const opened: string[] = []
-  const rpcResult: ClientHarness['rpcResult'] = { ok: true, value: { childSessionId: 'child-side' } }
+  const openedResources: Array<{ address: string, options: unknown }> = []
+  const open: ClientHarness['open'] = { tab: undefined, expanded: true, acceptsQuote: true }
+  const quotes: string[] = []
+  const focused: string[] = []
+  const toggled: string[] = []
+  /** Mutable box so reassigning `harness.rpcResult` reaches the Host call closure. */
+  const rpc = { result: { ok: true, value: { childSessionId: 'child-side' } } as ClientHarness['rpcResult'] }
   const byId = {
     'child-side': { projectionValues: { subagent: { label: 'Side chat: why?' } } },
     'child-fork': { projectionValues: { subagent: { label: 'task' } } },
@@ -65,14 +101,34 @@ export async function loadClient(): Promise<ClientHarness> {
   }
   const plugin = definitions[0]!.factory((id: string) => {
     if (id === 'react') return React
+    if (id === '@deepseek-ai/dsh-client-ui-primitives') return primitives
     throw new Error(`unexpected module ${id}`)
   }) as ClientHarness['plugin']
   const ctx = {
     locale: { bind: () => (key: string) => key, register: () => () => {} },
-    sessions: { list: { getSnapshot: () => ({ byId }) } },
+    sessions: {
+      list: { getSnapshot: () => ({ byId }) },
+      scope: (id: string) => (id === 'child-side' || id === 'child-fork' ? { scoped: id } : undefined),
+    },
+    conversation: {
+      input: {
+        for: () => ({
+          insertQuote: (text: string) => {
+            if (!open.acceptsQuote) return false
+            quotes.push(text)
+            return true
+          },
+        }),
+      },
+    },
     sidebarRight: {
       openTab: (kind: string) => { opened.push(`tab:${kind}`) },
+      openResource: (address: string, options: unknown) => { openedResources.push({ address, options }) },
       close: (id: string) => { closed.push(id) },
+      active: () => open.tab,
+      isExpanded: () => open.expanded,
+      toggleExpanded: () => { open.expanded = true; toggled.push('expand') },
+      focus: (id: string) => { focused.push(id) },
       registerCloseHandler: (kind: string, handler: (sessionId: string, tab: TestTab) => void) => {
         closeHandlers.set(kind, handler)
         return () => {}
@@ -83,7 +139,7 @@ export async function loadClient(): Promise<ClientHarness> {
       rpc: {
         call: async (_channel: string, endpoint: string, payload: { args: Record<string, unknown> }) => {
           calls.push({ endpoint, args: payload.args })
-          return rpcResult
+          return rpc.result
         },
       },
     },
@@ -104,5 +160,9 @@ export async function loadClient(): Promise<ClientHarness> {
     effect: (body: () => () => void) => body(),
   }
   plugin.apply(ctx)
-  return { plugin, registrations, components, closeHandlers, menus, calls, closed, notices, opened, rpcResult }
+  return {
+    plugin, registrations, components, closeHandlers, menus, calls, closed, notices, opened, openedResources, open, quotes, focused, toggled,
+    get rpcResult() { return rpc.result },
+    set rpcResult(result: ClientHarness['rpcResult']) { rpc.result = result },
+  }
 }
