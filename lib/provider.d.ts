@@ -41,6 +41,7 @@ export declare function isSideChatDescriptor(descriptor: SubagentDescriptorData 
 /**
  * Model-facing framing of a side conversation, contributed as runtime context
  * on the child agent only. It complements the delegation context every
- * in-process child receives, which alone reads like a task assignment.
+ * in-process child receives, which alone reads like a task assignment and
+ * routes denials to a delegating agent that does not exist here.
  */
 export declare const SIDECHAT_CONTEXT: string;

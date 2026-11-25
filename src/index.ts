@@ -4,8 +4,8 @@
  * Registers the `sidechat` subagent backend (continuable fork children seeded
  * with the parent's completed turns), the `sidechat` Remote service the browser
  * half drives, and the Host hooks that keep side conversations framed for the
- * model, silent in the parent's transcript, and cleaned up when their parent
- * session is archived.
+ * model, permitted like their parent, silent in the parent's transcript, and
+ * cleaned up when their parent session is archived.
  * @module dsh-plugin-sidechat
  */
 
@@ -13,6 +13,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-workspace'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { withoutSideChatNotices } from './notices.ts'
+import { inheritParentPermission } from './permission.ts'
 import { SIDECHAT_CONTEXT, SIDECHAT_PROVIDER, sideChatProvider } from './provider.ts'
 import { SideChatService } from './service.ts'
 
@@ -47,6 +48,7 @@ export function apply(ctx: Context): void {
       }),
       'sidechat: framing',
     ))
+    inheritParentPermission(ctx, child, info.parentSessionId)
   })
   ctx.on('subagent/end', (info) => { framings.delete(info.id) })
   ctx.effect(() => () => {

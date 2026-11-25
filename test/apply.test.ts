@@ -1,7 +1,7 @@
 /**
  * Composition tests on a real cordis `Context`: provider registration,
- * per-agent framing, the parent's settlement filter, and the archive
- * sweep wired through `apply`.
+ * per-agent framing, permission mirroring, the parent's settlement filter,
+ * and the archive sweep wired through `apply`.
  * @module dsh-plugin-sidechat/tests/apply
  */
 
@@ -12,6 +12,7 @@ import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { SubagentRunInfo } from '@deepseek-ai/dsh-subagent'
 import * as sidechat from '../lib/index.js'
+import { CUSTOM_PRESET } from '../lib/permission.js'
 import { SIDECHAT_CONTEXT } from '../lib/provider.js'
 import { catalogRow, fakeAgent, installFakes, parentLog, sid, signal } from './helpers.ts'
 
@@ -54,6 +55,25 @@ describe('apply', () => {
     deepStrictEqual(fakes.contexts, [{ name: 'sidechat:framing', text: SIDECHAT_CONTEXT }])
     await fiber.dispose()
     deepStrictEqual(fakes.contexts, [])
+  })
+
+  it('mirrors the parent\'s permission preset onto a side conversation that derives custom', async () => {
+    const fakes = installFakes()
+    const switches: Array<{ id: string, name: string }> = []
+    fakes.ctx.reflect.provide('permissionPresets', {
+      current: (session: { header: { id: string } }) => (session.header.id === 'parent' ? 'workspace-write' : CUSTOM_PRESET),
+      names: ['workspace-write', 'danger-full-access'],
+      set: (session: { header: { id: string } }, name: string) => { switches.push({ id: session.header.id, name }) },
+    } as never)
+    await fakes.ctx.plugin(sidechat)
+    fakes.live.set(sid('parent'), fakeAgent('parent', parentLog(1)))
+    fakes.live.set(sid('child-1'), fakeAgent('child-1', [], fakes.ctx))
+    fakes.live.set(sid('child-2'), fakeAgent('child-2', [], fakes.ctx))
+
+    await fakes.ctx.parallel('subagent/start', started('sidechat', 'child-1'))
+    await fakes.ctx.parallel('subagent/start', started('fork', 'child-2'))
+
+    deepStrictEqual(switches, [{ id: 'child-1', name: 'workspace-write' }])
   })
 
   it('keeps the main conversation\'s steps free of side conversations\' settlement notices', async () => {
