@@ -8,13 +8,15 @@ DSH plugin that opens **side conversations** in the right Sidebar of the current
 
 ## What it does
 
-- **Header entry** — the speech-bubble button in the conversation header, right after *More* and before the Sidebar toggle (and the *Side chat* card on the right Sidebar's guide page), opens a start panel with one text field.
+- **Header entry** — the speech-bubble button in the conversation header, right after *More* and before the Sidebar toggle (and the *Side chat* card on the right Sidebar's guide page), opens a start panel with one text field. The panel shows the readings the composer shows: the permission this conversation will start with (the main session's, read-only) and the context it inherits; it submits with the composer's arrow.
 - **First message creates the conversation** — the Host starts a continuable child of the current session through the subagent runtime (provider `sidechat`), seeded with the parent's completed turns (the turn in progress is excluded, like `subagent_fork`). The panel is replaced in place by the conversation tab, which is the shipped subagent-chat view: full transcript, composer, Stop.
-- **Same model, preset, tools, and permission mode** as the parent session (true fork semantics).
+- **Same model, preset, and tools** as the parent session at creation (true fork semantics), and **the parent's permission preset**: the runtime pins every delegated child to *never ask*, which matches no asking preset and would show as *Custom*; a side conversation is the user's own, so it mirrors the parent's preset instead, and a permission prompt reaches you in the side conversation.
+- **Silent in the main conversation** — the subagent runtime reports every settled child to its parent as a waking notice, which opens a turn there ("subagent finished"). The plugin drops the notices of side conversations before they reach the model, so asking in the side chat never wakes the main session.
 - **Hidden from the workspace** — like every subagent child, DSH keeps it out of the session list. It is listed in the parent session's *subagents* menu (header count) as `Side chat: <first message>`, where it can be reopened or continued.
 - **Close = stop** — closing the tab interrupts a running turn and leaves the child cold; the transcript stays and the conversation remains resumable.
 - **Delete** — the end of the tab's *…* menu offers **Delete side chat**; a notice asks you to confirm, then the transcript directory and its cached projections are removed. Archiving the parent session deletes all of its side conversations the same way.
-- **Framing** — the child receives one runtime-context note so the model answers directly instead of reporting to a "lead".
+- **Quote in side chat** — selecting text in the main conversation offers **Quote in side chat** beside the shipped **Quote text**. When the right Sidebar currently shows a side conversation, the excerpt lands in that conversation's composer as the same quote card the main composer uses. When it shows a start panel, the excerpt joins that panel. When it shows anything else (files, a preview, another subagent's chat), a new start panel opens — always its own occurrence, even while other side conversations stay open — with the excerpt as the same card and the text field left for your question. The sent message is the Markdown blockquote the main composer sends.
+- **Framing** — the child receives one runtime-context note so the model answers directly instead of reporting to a "lead", and brings denials and permission prompts to you.
 
 Nothing is written until the first message is sent; an untouched start panel leaves no files. The start panel says so up front when the session has no completed turn to inherit.
 
@@ -36,6 +38,9 @@ The Host half applies live; the browser half arrives through the page's HMR conn
 - **The subagent menu is append-only.** DSH records every child in the parent's log; a deleted side conversation keeps a row there (it fails to open). Closing instead of deleting keeps the row valid.
 - **The parent must be live** to continue a cold side conversation (DSH requires the subagent tree root); it is, whenever the session is on screen.
 - **Deletion requires the JSONL persistence backend** (the shipped one); another backend without a per-session `location` leaves the transcript in place.
+- **A dropped notice still opens an empty turn.** The notice of a finished side conversation claims a turn of the main session before the plugin can drop it; that turn closes at once without a model call, but it is in the log.
+- **Permission mirroring is one-time.** It happens when a side conversation's permission derives *Custom*; a preset you pick inside the side conversation stays, and so does one the parent had when *Auto* (which keeps its own admission gate).
+- **Quote in side chat follows the Sidebar's open page.** A side conversation behind it takes the quote, a start panel behind it takes the card, and any other page starts a new conversation — so a quote never lands in a side conversation you are not looking at, and never reuses a start panel you opened elsewhere. A composer that refuses input (a submission in flight) falls back to a new start panel instead of waiting.
 
 ## Development
 
@@ -47,7 +52,9 @@ pnpm test        # typecheck + build + unit tests (Host logic on a real cordis C
 
 - `src/provider.ts` — the `sidechat` subagent backend (seed rule, label, framing text);
 - `src/service.ts` — the `sidechat` Remote service (`create` / `stop` / `remove`) and the archive sweep; parameters keep plain identifier names because the Host Gateway reads them from the compiled signature;
-- `src/index.ts` — plugin entry: provider, service, per-agent framing, archive hook;
-- `lib/client.js` — browser half (prebuilt lazy-CJS bundle): tab type + start panel, header entry, close handler, delete action.
+- `src/notices.ts` — the pre-step rewrite that keeps side conversations' settlement notices out of the main conversation;
+- `src/permission.ts` — mirroring the parent's permission preset onto a side conversation;
+- `src/index.ts` — plugin entry: provider, service, per-agent framing, permission mirroring, settlement filter, archive hook;
+- `lib/client.js` — browser half (prebuilt lazy-CJS bundle): tab type + start panel, header entry, localized chat title, close handler, delete action, the two-action text-selection popup.
 
 After changing the code, rebuild (`pnpm build`), toggle the `sidechat` entry off and on (or restart the app), then refresh the page on Web or restart the app on Desktop.
