@@ -20,6 +20,24 @@ export type TestTab = { id: string, kind?: string, contentId: string }
  */
 const primitives = {
   Tooltip: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children),
+  Menu: ({ open, items = [], selectedId, onSelect, anchor }: {
+    open?: boolean
+    items?: Array<{ id: string, label: unknown }>
+    selectedId?: string
+    onSelect?: (id: string) => void
+    anchor?: React.ReactNode
+  }) => React.createElement('div', { 'data-menu': '' },
+    anchor,
+    open === true
+      ? items.map(item => React.createElement('button', {
+        key: item.id,
+        type: 'button',
+        'data-menu-item': item.id,
+        'data-selected': item.id === selectedId ? '' : undefined,
+        onClick: () => { onSelect?.(item.id) },
+      }, typeof item.label === 'string' ? item.label : item.id))
+      : null),
+  IconDataOutlineRegular: () => React.createElement('svg', { 'data-glyph': 'model' }),
   QuotePreview: ({ text, removal }: { text: string, removal?: { label: string, onRemove: () => void } }) => React.createElement('span', {
     'data-quote-preview': '',
     'data-quote-text': text,
@@ -55,7 +73,9 @@ export interface ClientHarness {
   readonly toggled: string[]
   /** Resource occurrences the bundle opened through `sidebarRight.openResource`. */
   readonly openedResources: Array<{ address: string, options: unknown }>
-  /** The outcome every Host call answers with; tests reassign it to exercise failures. */
+  /** Per-endpoint outcomes; an endpoint without one falls back to `rpcResult`. */
+  readonly responses: Record<string, { ok: boolean, value?: unknown, error?: { code: string, message: string } }>
+  /** The outcome every unconfigured Host call answers with; tests reassign it to exercise failures. */
   rpcResult: { ok: boolean, value?: unknown, error?: { code: string, message: string } }
 }
 
@@ -87,6 +107,7 @@ export async function loadClient(): Promise<ClientHarness> {
   const toggled: string[] = []
   /** Mutable box so reassigning `harness.rpcResult` reaches the Host call closure. */
   const rpc = { result: { ok: true, value: { childSessionId: 'child-side' } } as ClientHarness['rpcResult'] }
+  const responses: ClientHarness['responses'] = {}
   const byId = {
     'child-side': { projectionValues: { subagent: { label: 'Side chat: why?' } } },
     'child-fork': { projectionValues: { subagent: { label: 'task' } } },
@@ -109,6 +130,9 @@ export async function loadClient(): Promise<ClientHarness> {
     sessions: {
       list: { getSnapshot: () => ({ byId }) },
       scope: (id: string) => (id === 'child-side' || id === 'child-fork' ? { scoped: id } : undefined),
+      subagentAddress: (id: string) => (id === 'child-side'
+        ? { childSessionId: 'child-side', parentSessionId: 'session-1', mode: 'continuable' }
+        : undefined),
     },
     conversation: {
       input: {
@@ -139,7 +163,7 @@ export async function loadClient(): Promise<ClientHarness> {
       rpc: {
         call: async (_channel: string, endpoint: string, payload: { args: Record<string, unknown> }) => {
           calls.push({ endpoint, args: payload.args })
-          return rpc.result
+          return responses[endpoint] ?? rpc.result
         },
       },
     },
@@ -161,7 +185,7 @@ export async function loadClient(): Promise<ClientHarness> {
   }
   plugin.apply(ctx)
   return {
-    plugin, registrations, components, closeHandlers, menus, calls, closed, notices, opened, openedResources, open, quotes, focused, toggled,
+    plugin, registrations, components, closeHandlers, menus, calls, closed, notices, opened, openedResources, open, quotes, focused, toggled, responses,
     get rpcResult() { return rpc.result },
     set rpcResult(result: ClientHarness['rpcResult']) { rpc.result = result },
   }

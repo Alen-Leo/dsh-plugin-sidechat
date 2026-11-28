@@ -11,7 +11,7 @@
  * @module dsh-plugin-sidechat/service
  */
 import type { Context } from '@deepseek-ai/cordis';
-import type { Agent } from '@deepseek-ai/dsh-agent';
+import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent';
 import type { SessionId } from '@deepseek-ai/dsh-session';
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol';
 declare module '@deepseek-ai/cordis' {
@@ -34,6 +34,11 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
         'sidechat/busy': {
             readonly childSessionId: SessionId;
         };
+        /** The provider/model route is not available on this Host. */
+        'sidechat/model-unavailable': {
+            readonly provider: string;
+            readonly model: string;
+        };
     }
 }
 /** How long an interrupted side conversation may take to settle before `stop`/`remove` gives up. */
@@ -49,6 +54,8 @@ export interface SideChatCreated {
  * is the carrier's cancellation).
  */
 export declare class SideChatService extends TypertRemoteService {
+    /** Model choices made while a side conversation was cold, applied when it starts. */
+    private readonly pendingSelections;
     constructor(ctx: Context);
     /**
      * Start a side conversation of `agent`'s session with the user's first message.
@@ -58,6 +65,24 @@ export declare class SideChatService extends TypertRemoteService {
      * @returns the child identity, for the `subagentchat` sidebar address.
      */
     create(agent: Agent, text: string, signal: AbortSignal): Promise<SideChatCreated>;
+    /**
+     * Record a model and reasoning choice for one side conversation. A live child
+     * records it durably on its own log, which the next step and every resume read;
+     * a cold child keeps the choice in memory until `subagent/start` applies it,
+     * because the runtime owns that log and exposes no cold write.
+     * @param agent - the parent session.
+     * @param childSessionId - the side conversation.
+     * @param selection - provider, model, and optional reasoning effort.
+     * @param signal - carrier cancellation.
+     */
+    selectModel(agent: Agent, childSessionId: SessionId, selection: ModelSelection, signal: AbortSignal): Promise<void>;
+    /**
+     * Apply a choice recorded while the side conversation was cold. Runs from
+     * `subagent/start`, before the first step can resolve a model.
+     * @param child - the side conversation that just started.
+     * @returns whether a pending choice was applied.
+     */
+    applyPendingSelection(child: Agent): boolean;
     /**
      * Interrupt a running side conversation; a cold one is left as it is.
      * Other subagent children are ignored, so the browser half can call this for

@@ -33,10 +33,11 @@ export function parentLog(completed: number, openTurn = false): SessionEvent[] {
   return events
 }
 
-/** An agent whose session log is `events`. */
-export function fakeAgent(id: string, events: SessionEvent[], ctx?: Context): Agent {
+/** An agent whose session log is `events`; `onSelect` records model switches. */
+export function fakeAgent(id: string, events: SessionEvent[], ctx?: Context, onSelect?: (selection: unknown) => void): Agent {
   const header = { id, createdAt: 0, cwd: '/tmp/project' } as unknown as SessionHeader
-  const agent = { id, session: { header, snapshotEvents: () => events } }
+  const model = { current: () => undefined, select: (selection: unknown) => { onSelect?.(selection) } }
+  const agent = { id, session: { header, snapshotEvents: () => events }, model }
   return (ctx === undefined ? agent : { ...agent, ctx }) as unknown as Agent
 }
 

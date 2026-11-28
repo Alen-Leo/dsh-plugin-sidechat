@@ -10,6 +10,7 @@ import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, it, mock } from 'node:test'
+import { ReasoningEffortId } from '@deepseek-ai/dsh-llm/brand'
 import { SETTLE_TIMEOUT_MS, SideChatService } from '../lib/service.js'
 import { catalogRow, fakeAgent, installFakes, parentLog, sid, signal, withProvider } from './helpers.ts'
 
@@ -177,5 +178,53 @@ describe('removeArchived', () => {
     await fakes.service.removeArchived(sid('parent'))
 
     await rejects(access(join(root, second)))
+  })
+})
+
+describe('selectModel', () => {
+  it('records the choice on a live side conversation, with its reasoning effort', async () => {
+    const fakes = await boot()
+    const selected: unknown[] = []
+    fakes.ctx.reflect.provide('llm', { resolveCallConfig: async () => ({}) } as never)
+    const childId = await fakes.service.create(fakes.parent, 'hi', signal()).then(created => created.childSessionId)
+    fakes.live.set(childId, fakeAgent(childId, [], undefined, selection => selected.push(selection)))
+
+    await fakes.service.selectModel(fakes.parent, childId, { provider: 'p', model: 'm', reasoningEffort: ReasoningEffortId('high') }, signal())
+
+    deepStrictEqual(selected, [{ provider: 'p', model: 'm', reasoningEffort: ReasoningEffortId('high') }])
+  })
+
+  it('keeps a cold side conversation\'s choice until it starts again, and applies it once', async () => {
+    const fakes = await boot()
+    const childId = await fakes.service.create(fakes.parent, 'hi', signal()).then(created => created.childSessionId)
+    fakes.live.delete(childId)
+
+    await fakes.service.selectModel(fakes.parent, childId, { provider: 'p', model: 'm' }, signal())
+
+    const selected: unknown[] = []
+    const child = fakeAgent(childId, [], undefined, selection => selected.push(selection))
+    strictEqual(fakes.service.applyPendingSelection(child), true)
+    deepStrictEqual(selected, [{ provider: 'p', model: 'm' }])
+    // Applied exactly once: the next activation has nothing pending.
+    strictEqual(fakes.service.applyPendingSelection(child), false)
+    deepStrictEqual(selected.length, 1)
+  })
+
+  it('refuses another parent\'s child and an incomplete selection', async () => {
+    const fakes = await boot()
+    const childId = await fakes.service.create(fakes.parent, 'hi', signal()).then(created => created.childSessionId)
+    await rejects(
+      fakes.service.selectModel(fakeAgent('someone-else', parentLog(1)), childId, { provider: 'p', model: 'm' }, signal()),
+      { code: 'sidechat/not-side-chat' },
+    )
+    await rejects(fakes.service.selectModel(fakes.parent, childId, { provider: ' ', model: 'm' }, signal()), { code: 'gateway/bad-request' })
+  })
+
+  it('reports a route the Host cannot resolve', async () => {
+    const fakes = await boot()
+    fakes.ctx.reflect.provide('llm', { resolveCallConfig: async () => { throw new Error('no such model') } } as never)
+    const childId = await fakes.service.create(fakes.parent, 'hi', signal()).then(created => created.childSessionId)
+    await rejects(fakes.service.selectModel(fakes.parent, childId, { provider: 'p', model: 'gone' }, signal()), { code: 'sidechat/model-unavailable' })
+    strictEqual(fakes.service.applyPendingSelection(fakeAgent(childId, [])), false)
   })
 })

@@ -38,6 +38,7 @@ describe('client bundle', () => {
       harness.registrations.filter(entry => typeof entry.name === 'string').map(entry => `${entry.name}#${entry.key ?? entry.id}`).sort(),
       [
         'conversation.chat.text-interaction#quote',
+        'conversation.input.right#sidechat-model',
         'conversation.session.header.utilities#sidechat-open',
         'sidebar.right.pane.tab#dsh-plugin-sidechat',
         'sidebar.right.pane.tab.title#@deepseek-ai/dsh-client-ui-subagent',

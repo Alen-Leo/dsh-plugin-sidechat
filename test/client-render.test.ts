@@ -37,6 +37,7 @@ interface Panel {
 interface Projections {
   contextPressure?: { pressureTokens?: number, projectedTokens?: number, contextWindow?: number }
   permissions?: { currentValue: string }
+  modelSelection?: { lastUsed?: unknown, next?: unknown }
 }
 
 /** Address a start panel is opened at when its tab is the page occurrence. */
@@ -53,6 +54,8 @@ async function mountPanel(options: {
   loads?: { count: number }
   /** The occurrence's address: where quotes for this panel are filed. */
   contentId?: string
+  /** The process model catalog the panel reads names from. */
+  models?: Map<string, unknown>
 } = {}): Promise<Panel> {
   const harness = options.harness ?? await loadClient()
   const created: string[] = []
@@ -66,6 +69,8 @@ async function mountPanel(options: {
     loadPermissionNames: () => {
       if (options.loads !== undefined) options.loads.count += 1
     },
+    useModels: (selector: (models: Map<string, unknown>) => unknown) => selector(options.models ?? new Map()),
+    loadModels: () => {},
     useTabInfo: () => ({
       tab: {
         visible: true,
@@ -161,6 +166,18 @@ describe('start panel', () => {
     strictEqual(panel.renderer.root.findByProps({ className: 'dsh-sidechat-context' }).props['aria-label'], 'context.inherited:{"percent":"15"}')
     strictEqual(panel.renderer.root.findAllByProps({ className: 'dsh-sidechat-ring-fill' }).length, 1)
     strictEqual(loads.count, 1)
+  })
+
+  it('shows the model the conversation will start with, beside the permission and context', async () => {
+    const panel = await mountPanel({
+      projections: { modelSelection: { next: { provider: 'prov', model: 'deep' } } },
+      models: new Map([['prov/deep', { provider: 'prov', id: 'deep', name: 'Deep', providerName: 'Prov', efforts: [] }]]),
+    })
+    strictEqual(
+      panel.renderer.root.findByProps({ 'aria-label': 'model.follows' })
+        .findByProps({ className: 'dsh-sidechat-permission-label' }).children.join(''),
+      'Deep',
+    )
   })
 
   it('labels a preset the deployment renamed with its own name and no glyph', async () => {
@@ -452,5 +469,80 @@ describe('text-selection popup', () => {
     strictEqual(panel.textarea.props.value, 'keep me')
     await clickSend(panel)
     deepStrictEqual(panel.created, ['keep me'])
+  })
+})
+
+describe('model chip', () => {
+  type Route = {
+    provider: string
+    id: string
+    name: string
+    providerName: string
+    efforts: Array<{ id: string, name: string }>
+  }
+  const CATALOG = new Map<string, Route>([
+    ['prov/fast', { provider: 'prov', id: 'fast', name: 'Fast', providerName: 'Prov', efforts: [] }],
+    ['prov/deep', { provider: 'prov', id: 'deep', name: 'Deep', providerName: 'Prov', efforts: [{ id: 'high', name: 'High' }] }],
+  ])
+  const projection = (selection: unknown) => ({ lastUsed: selection, next: selection })
+
+  /** One mounted chip over `harness`, with its picks and notices recorded. */
+  async function mountChip(harness: ClientHarness, over: Record<string, unknown> = {}) {
+    const picks: unknown[] = []
+    const notices: Array<{ text: string, success: boolean }> = []
+    const renderer = await mount(harness.components.get('conversation.input.right')!, {
+      sessionId: 'child-side',
+      useProjection: (key: string) => (key === 'modelSelection' ? projection({ provider: 'prov', model: 'deep', reasoningEffort: 'high' }) : undefined),
+      useModels: (selector: (models: Map<string, Route>) => unknown) => selector(CATALOG),
+      loadModels: () => {},
+      selectModel: async (selection: unknown) => { picks.push(selection) },
+      isSideChat: () => true,
+      notify: (text: string, success: boolean) => { notices.push({ text, success }) },
+      t,
+      ...over,
+    })
+    const button = (className: string) => renderer.root.findByProps({ className })
+    return { renderer, picks, notices, button }
+  }
+
+  it('shows the route and its reasoning, and switches the model alone or with effort', async () => {
+    const chip = await mountChip(await loadClient())
+    strictEqual(chip.renderer.root.findByProps({ className: 'dsh-sidechat-model-label' }).children.join(''), 'Deep')
+    strictEqual(chip.button('dsh-sidechat-effort-trigger').children.join(''), 'High')
+    // Model menu: every catalog route, the current one marked.
+    await act(async () => { chip.button('dsh-sidechat-model-trigger').props.onClick() })
+    const rows = chip.renderer.root.findAllByProps({ 'data-menu-item': 'prov/fast' })
+    strictEqual(rows.length, 1)
+    await act(async () => { rows[0]!.props.onClick() })
+    deepStrictEqual(chip.picks, [{ provider: 'prov', model: 'fast' }])
+    // Reasoning menu: the default row plus each effort.
+    await act(async () => { chip.button('dsh-sidechat-effort-trigger').props.onClick() })
+    await act(async () => { chip.renderer.root.findByProps({ 'data-menu-item': 'high' }).props.onClick() })
+    await act(async () => { chip.button('dsh-sidechat-effort-trigger').props.onClick() })
+    await act(async () => { chip.renderer.root.findByProps({ 'data-menu-item': '' }).props.onClick() })
+    deepStrictEqual(chip.picks.slice(1), [
+      { provider: 'prov', model: 'deep', reasoningEffort: 'high' },
+      { provider: 'prov', model: 'deep' },
+    ])
+  })
+
+  it('reports a failed switch instead of silently dropping it', async () => {
+    const chip = await mountChip(await loadClient(), {
+      selectModel: async () => { throw new Error('route gone') },
+    })
+    await act(async () => { chip.button('dsh-sidechat-model-trigger').props.onClick() })
+    await act(async () => { chip.renderer.root.findByProps({ 'data-menu-item': 'prov/fast' }).props.onClick() })
+    strictEqual(chip.notices.length, 1)
+    strictEqual(chip.notices[0]!.text, 'model.failure:{"message":"route gone"}')
+    strictEqual(chip.notices[0]!.success, false)
+  })
+
+  it('renders nothing off a side conversation, and nothing before the session has a route', async () => {
+    const offChat = await mountChip(await loadClient(), { isSideChat: () => false })
+    strictEqual(offChat.renderer.toJSON(), null)
+    const noRoute = await mountChip(await loadClient(), {
+      useProjection: () => ({ lastUsed: null, next: null }),
+    })
+    strictEqual(noRoute.renderer.toJSON(), null)
   })
 })

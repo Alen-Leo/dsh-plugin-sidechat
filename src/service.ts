@@ -14,7 +14,8 @@
 import { rm } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
-import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent'
+import { ReasoningEffortId } from '@deepseek-ai/dsh-llm/brand'
 import type { SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import type {} from '@deepseek-ai/dsh-session-query'
@@ -41,7 +42,31 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'sidechat/not-side-chat': { readonly childSessionId: SessionId }
     /** The side conversation kept running past the interruption wait; retry later. */
     'sidechat/busy': { readonly childSessionId: SessionId }
+    /** The provider/model route is not available on this Host. */
+    'sidechat/model-unavailable': { readonly provider: string, readonly model: string }
   }
+}
+
+/** The one LLM registry call a model choice is validated through. */
+interface LlmRouteResolver {
+  resolveCallConfig(config: ModelSelection, signal?: AbortSignal): Promise<unknown>
+}
+
+/**
+ * Normalize a requested model route: a provider and model id, plus an optional
+ * reasoning effort. Used by the Host for both a live switch and a cold resume.
+ * @param raw - the client's selection, treated as untrusted.
+ * @returns the detached selection recorded on the child's log.
+ * @throws {RemoteError} `gateway/bad-request` when the intent is incomplete.
+ */
+function normalizeSelection(raw: ModelSelection): ModelSelection {
+  const provider = typeof raw?.provider === 'string' ? raw.provider.trim() : ''
+  const model = typeof raw?.model === 'string' ? raw.model.trim() : ''
+  const effort = typeof raw?.reasoningEffort === 'string' ? raw.reasoningEffort.trim() : ''
+  if (provider === '' || model === '') {
+    throw new RemoteError('gateway/bad-request', 'a model selection needs a provider and a model', {})
+  }
+  return { provider, model, ...(effort === '' ? {} : { reasoningEffort: ReasoningEffortId(effort) }) }
 }
 
 /** How long an interrupted side conversation may take to settle before `stop`/`remove` gives up. */
@@ -65,6 +90,9 @@ interface OwnDescriptor {
  * is the carrier's cancellation).
  */
 export class SideChatService extends TypertRemoteService {
+  /** Model choices made while a side conversation was cold, applied when it starts. */
+  private readonly pendingSelections = new Map<SessionId, ModelSelection>()
+
   constructor(ctx: Context) {
     super(ctx, 'sidechat')
   }
@@ -99,6 +127,57 @@ export class SideChatService extends TypertRemoteService {
       delivery: 'caller',
     })
     return { childSessionId: activation.childId }
+  }
+
+  /**
+   * Record a model and reasoning choice for one side conversation. A live child
+   * records it durably on its own log, which the next step and every resume read;
+   * a cold child keeps the choice in memory until `subagent/start` applies it,
+   * because the runtime owns that log and exposes no cold write.
+   * @param agent - the parent session.
+   * @param childSessionId - the side conversation.
+   * @param selection - provider, model, and optional reasoning effort.
+   * @param signal - carrier cancellation.
+   */
+  @Remote({ resources: { session: (_agent, childSessionId) => childSessionId } })
+  async selectModel(agent: Agent, childSessionId: SessionId, selection: ModelSelection, signal: AbortSignal): Promise<void> {
+    if (!await this.owns(agent, childSessionId)) {
+      throw new RemoteError('sidechat/not-side-chat', 'not a side conversation of this session', { childSessionId })
+    }
+    signal.throwIfAborted()
+    const selected = normalizeSelection(selection)
+    const llm = this.ctx.get('llm') as unknown as LlmRouteResolver | undefined
+    if (llm !== undefined) {
+      try {
+        await llm.resolveCallConfig(selected)
+      } catch (error: unknown) {
+        throw new RemoteError('sidechat/model-unavailable', error instanceof Error ? error.message : String(error), {
+          provider: selected.provider,
+          model: selected.model,
+        })
+      }
+    }
+    signal.throwIfAborted()
+    const child = this.ctx.agents.get(childSessionId)
+    if (child !== undefined) {
+      child.model.select(selected)
+      return
+    }
+    this.pendingSelections.set(childSessionId, selected)
+  }
+
+  /**
+   * Apply a choice recorded while the side conversation was cold. Runs from
+   * `subagent/start`, before the first step can resolve a model.
+   * @param child - the side conversation that just started.
+   * @returns whether a pending choice was applied.
+   */
+  applyPendingSelection(child: Agent): boolean {
+    const selected = this.pendingSelections.get(child.id)
+    if (selected === undefined) return false
+    this.pendingSelections.delete(child.id)
+    child.model.select(selected)
+    return true
   }
 
   /**
@@ -204,6 +283,7 @@ export class SideChatService extends TypertRemoteService {
 
   /** Delete the transcript directory and the cached projections of one session. */
   private async deleteRecords(childSessionId: SessionId): Promise<void> {
+    this.pendingSelections.delete(childSessionId)
     const snapshot = await this.ctx.sessionPersistence.stat(childSessionId)
     if (snapshot?.location !== undefined) {
       // The JSONL backend gives each session a directory of its own below the project directory.
