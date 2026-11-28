@@ -101,11 +101,13 @@ export class SideChatService extends TypertRemoteService {
    * Start a side conversation of `agent`'s session with the user's first message.
    * @param agent - the session the conversation is opened from.
    * @param text - the first message.
+   * @param selection - model route chosen for this conversation, or omission to
+   *   inherit the parent's current one.
    * @param signal - carrier cancellation.
    * @returns the child identity, for the `subagentchat` sidebar address.
    */
   @Remote({ resources: { session: (agent) => agent } })
-  async create(agent: Agent, text: string, signal: AbortSignal): Promise<SideChatCreated> {
+  async create(agent: Agent, text: string, selection: ModelSelection | undefined, signal: AbortSignal): Promise<SideChatCreated> {
     const prompt = text.trim()
     if (prompt === '') {
       throw new RemoteError('sidechat/invalid-prompt', 'the first message must not be empty', {})
@@ -117,11 +119,13 @@ export class SideChatService extends TypertRemoteService {
         {},
       )
     }
+    const agentOptions = selection === undefined ? undefined : await this.resolveRoute(selection)
     const activation = await this.ctx.subagents.startActivation({
       provider: SIDECHAT_PROVIDER,
       parent: agent,
       label: sideChatLabel(prompt),
       prompt: [{ type: 'text', text: prompt }],
+      ...(agentOptions === undefined ? {} : { agentOptions }),
       signal,
       // Caller delivery: the main conversation is never notified about the side conversation.
       delivery: 'caller',
@@ -145,6 +149,24 @@ export class SideChatService extends TypertRemoteService {
       throw new RemoteError('sidechat/not-side-chat', 'not a side conversation of this session', { childSessionId })
     }
     signal.throwIfAborted()
+    const selected = await this.resolveRoute(selection)
+    signal.throwIfAborted()
+    const child = this.ctx.agents.get(childSessionId)
+    if (child !== undefined) {
+      child.model.select(selected)
+      return
+    }
+    this.pendingSelections.set(childSessionId, selected)
+  }
+
+  /**
+   * Validate one requested model route against the LLM registry.
+   * @param selection - untrusted provider/model/effort intent.
+   * @returns the detached route.
+   * @throws {RemoteError} `gateway/bad-request` for an incomplete intent, or
+   *   `sidechat/model-unavailable` when the Host cannot resolve the route.
+   */
+  private async resolveRoute(selection: ModelSelection): Promise<ModelSelection> {
     const selected = normalizeSelection(selection)
     const llm = this.ctx.get('llm') as unknown as LlmRouteResolver | undefined
     if (llm !== undefined) {
@@ -157,13 +179,7 @@ export class SideChatService extends TypertRemoteService {
         })
       }
     }
-    signal.throwIfAborted()
-    const child = this.ctx.agents.get(childSessionId)
-    if (child !== undefined) {
-      child.model.select(selected)
-      return
-    }
-    this.pendingSelections.set(childSessionId, selected)
+    return selected
   }
 
   /**

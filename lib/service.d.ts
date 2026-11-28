@@ -61,10 +61,12 @@ export declare class SideChatService extends TypertRemoteService {
      * Start a side conversation of `agent`'s session with the user's first message.
      * @param agent - the session the conversation is opened from.
      * @param text - the first message.
+     * @param selection - model route chosen for this conversation, or omission to
+     *   inherit the parent's current one.
      * @param signal - carrier cancellation.
      * @returns the child identity, for the `subagentchat` sidebar address.
      */
-    create(agent: Agent, text: string, signal: AbortSignal): Promise<SideChatCreated>;
+    create(agent: Agent, text: string, selection: ModelSelection | undefined, signal: AbortSignal): Promise<SideChatCreated>;
     /**
      * Record a model and reasoning choice for one side conversation. A live child
      * records it durably on its own log, which the next step and every resume read;
@@ -76,6 +78,14 @@ export declare class SideChatService extends TypertRemoteService {
      * @param signal - carrier cancellation.
      */
     selectModel(agent: Agent, childSessionId: SessionId, selection: ModelSelection, signal: AbortSignal): Promise<void>;
+    /**
+     * Validate one requested model route against the LLM registry.
+     * @param selection - untrusted provider/model/effort intent.
+     * @returns the detached route.
+     * @throws {RemoteError} `gateway/bad-request` for an incomplete intent, or
+     *   `sidechat/model-unavailable` when the Host cannot resolve the route.
+     */
+    private resolveRoute;
     /**
      * Apply a choice recorded while the side conversation was cold. Runs from
      * `subagent/start`, before the first step can resolve a model.

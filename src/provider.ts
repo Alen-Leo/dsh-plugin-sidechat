@@ -46,7 +46,7 @@ export function completedTurnPrefix(parent: Agent): SessionEvent[] {
 /** The registered backend: continuable children seeded with the parent's completed turns. */
 export const sideChatProvider: SubagentProvider = {
   name: SIDECHAT_PROVIDER,
-  capabilities: { agentOptions: false, agentPreset: false, outputSchema: false, depthLimit: false },
+  capabilities: { agentOptions: true, agentPreset: false, outputSchema: false, depthLimit: false },
   inheritsParentContext: true,
   prepareContinuable(request: ContinuableCreateRequest): Promise<ContinuableCreateSpec> {
     // Captured once at creation: the prefix becomes the child's own durable

@@ -117,7 +117,7 @@ describe('apply', () => {
     const fakes = installFakes()
     await fakes.ctx.plugin(sidechat)
     const parent = fakeAgent('parent', parentLog(1))
-    const { childSessionId } = await fakes.ctx.sidechat.create(parent, 'hi', signal())
+    const { childSessionId } = await fakes.ctx.sidechat.create(parent, 'hi', undefined, signal())
     fakes.live.delete(childSessionId)
     fakes.catalogs.set(sid('parent'), [catalogRow('parent', childSessionId)])
 

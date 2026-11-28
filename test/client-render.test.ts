@@ -28,6 +28,8 @@ interface Panel {
   readonly renderer: ReactTestRenderer
   readonly harness: ClientHarness
   readonly created: string[]
+  /** Model selection sent with each create call (undefined = inherit the parent). */
+  readonly selections: unknown[]
   readonly opened: Array<{ address: string, options: unknown }>
   readonly textarea: ReactTestInstance
   readonly button: ReactTestInstance
@@ -45,7 +47,7 @@ const PAGE_ADDRESS = 'dsh-resource://page/sidechat'
 
 async function mountPanel(options: {
   session?: { blank?: boolean, awaitingFirstTurn?: boolean }
-  create?: (text: string) => Promise<Outcome>
+  create?: (text: string, selection?: unknown) => Promise<Outcome>
   harness?: ClientHarness
   projections?: Projections
   /** Preset display names the process catalog would report, by value. */
@@ -59,6 +61,7 @@ async function mountPanel(options: {
 } = {}): Promise<Panel> {
   const harness = options.harness ?? await loadClient()
   const created: string[] = []
+  const selections: unknown[] = []
   const opened: Array<{ address: string, options: unknown }> = []
   const presetNames = options.presetNames ?? new Map<string, string>()
   const renderer = await mount(harness.components.get('sidebar.right.pane.tab')!, {
@@ -79,15 +82,16 @@ async function mountPanel(options: {
       },
     }),
     t,
-    create: async (text: string) => {
+    create: async (text: string, selection?: unknown) => {
       created.push(text)
-      return options.create === undefined ? harness.rpcResult : options.create(text)
+      selections.push(selection)
+      return options.create === undefined ? harness.rpcResult : options.create(text, selection)
     },
   })
   const textarea = () => renderer.root.findByType('textarea')
   const button = () => renderer.root.findByProps({ className: 'dsh-sidechat-send' })
   return {
-    renderer, harness, created, opened,
+    renderer, harness, created, selections, opened,
     get textarea() { return textarea() },
     get button() { return button() },
   }
@@ -168,16 +172,45 @@ describe('start panel', () => {
     strictEqual(loads.count, 1)
   })
 
-  it('shows the model the conversation will start with, beside the permission and context', async () => {
+  it('starts on the main session\'s model and sends the model picked in the panel', async () => {
+    const route = (id: string, efforts: Array<{ id: string, name: string }> = []) =>
+      ({ provider: 'prov', id, name: id === 'deep' ? 'Deep' : 'Fast', providerName: 'Prov', efforts })
+    const panel = await mountPanel({
+      projections: { modelSelection: { next: { provider: 'prov', model: 'deep', reasoningEffort: 'high' } } },
+      models: new Map([['prov/deep', route('deep', [{ id: 'high', name: 'High' }])], ['prov/fast', route('fast')]]),
+    })
+    // The inherited route is what the panel shows before the first message.
+    const label = () => panel.renderer.root.findByProps({ className: 'dsh-sidechat-model-label' }).children.join('')
+    strictEqual(label(), 'Deep')
+    strictEqual(panel.renderer.root.findByProps({ className: 'dsh-sidechat-effort-trigger' }).children.join(''), 'High')
+    // Pick another route, then a reasoning effort for the inherited one.
+    await act(async () => { panel.renderer.root.findByProps({ className: 'dsh-sidechat-model-trigger' }).props.onClick() })
+    await act(async () => { panel.renderer.root.findByProps({ 'data-menu-item': 'prov/fast' }).props.onClick() })
+    strictEqual(label(), 'Fast')
+    await act(async () => { panel.renderer.root.findByProps({ className: 'dsh-sidechat-model-trigger' }).props.onClick() })
+    await act(async () => { panel.renderer.root.findByProps({ 'data-menu-item': 'prov/deep' }).props.onClick() })
+    await act(async () => { panel.renderer.root.findByProps({ className: 'dsh-sidechat-effort-trigger' }).props.onClick() })
+    await act(async () => { panel.renderer.root.findByProps({ 'data-menu-item': 'high' }).props.onClick() })
+    await type(panel, 'hello')
+    await clickSend(panel)
+    deepStrictEqual(panel.created, ['hello'])
+    deepStrictEqual(panel.selections, [{ provider: 'prov', model: 'deep', reasoningEffort: 'high' }])
+  })
+
+  it('sends the parent\'s current route when nothing is picked, and no route without one', async () => {
     const panel = await mountPanel({
       projections: { modelSelection: { next: { provider: 'prov', model: 'deep' } } },
       models: new Map([['prov/deep', { provider: 'prov', id: 'deep', name: 'Deep', providerName: 'Prov', efforts: [] }]]),
     })
-    strictEqual(
-      panel.renderer.root.findByProps({ 'aria-label': 'model.follows' })
-        .findByProps({ className: 'dsh-sidechat-permission-label' }).children.join(''),
-      'Deep',
-    )
+    await type(panel, 'hi')
+    await clickSend(panel)
+    // The parent's latest route is sent explicitly: a pending switch on the
+    // parent would otherwise be missed by the runtime's own inheritance.
+    deepStrictEqual(panel.selections, [{ provider: 'prov', model: 'deep' }])
+    const bare = await mountPanel()
+    await type(bare, 'hi')
+    await clickSend(bare)
+    deepStrictEqual(bare.selections, [undefined])
   })
 
   it('labels a preset the deployment renamed with its own name and no glyph', async () => {
