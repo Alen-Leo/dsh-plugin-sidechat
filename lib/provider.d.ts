@@ -13,7 +13,12 @@ import type { SessionEvent } from '@deepseek-ai/dsh-session';
 import type { SubagentDescriptorData, SubagentProvider } from '@deepseek-ai/dsh-subagent';
 /** Provider name recorded in every side conversation's descriptor. */
 export declare const SIDECHAT_PROVIDER = "sidechat";
-/** Start of every side conversation's durable label (catalog row and tab chip). */
+/**
+ * Durable label of every side conversation. Short by design: the parent's
+ * subagent menu renders this label as its row title, and a message excerpt
+ * there is truncated long before it identifies anything, while the child's
+ * own name already distinguishes the rows.
+ */
 export declare const SIDECHAT_LABEL_PREFIX = "Side chat";
 /**
  * The balanced completed-turn prefix of the parent's log: every event up to
@@ -26,12 +31,11 @@ export declare function completedTurnPrefix(parent: Agent): SessionEvent[];
 /** The registered backend: continuable children seeded with the parent's completed turns. */
 export declare const sideChatProvider: SubagentProvider;
 /**
- * The durable label of one side conversation: the fixed prefix plus a
- * one-line excerpt of the first message.
- * @param prompt - the first message the user typed.
+ * The durable label of one side conversation: the fixed prefix, nothing else.
+ * The first message stays out of every shared surface that renders this label.
  * @returns the label recorded in the child's descriptor and the parent's catalog.
  */
-export declare function sideChatLabel(prompt: string): string;
+export declare function sideChatLabel(): string;
 /**
  * Whether a child's own descriptor was written by this provider.
  * @param descriptor - the descriptor folded from the child's own events.

@@ -123,7 +123,7 @@ export class SideChatService extends TypertRemoteService {
     const activation = await this.ctx.subagents.startActivation({
       provider: SIDECHAT_PROVIDER,
       parent: agent,
-      label: sideChatLabel(prompt),
+      label: sideChatLabel(),
       prompt: [{ type: 'text', text: prompt }],
       ...(agentOptions === undefined ? {} : { agentOptions }),
       signal,

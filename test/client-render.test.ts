@@ -312,8 +312,8 @@ describe('tab title', () => {
     return renderer.toJSON()
   }
 
-  it('titles a side conversation in the UI language', async () => {
-    strictEqual(JSON.stringify(await title(sideChatTab)), '"tab.title: why?"')
+  it('titles a side conversation in the UI language, without its first message', async () => {
+    strictEqual(JSON.stringify(await title(sideChatTab)), '"tab.title"')
   })
 
   it('keeps the captured title for any other subagent conversation', async () => {

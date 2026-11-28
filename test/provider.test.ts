@@ -49,16 +49,8 @@ describe('sideChatProvider', () => {
 })
 
 describe('sideChatLabel', () => {
-  it('keeps a one-line excerpt of the first message behind the prefix', () => {
-    strictEqual(
-      sideChatLabel('  Why does\nthe fork   exclude the open turn?  '),
-      `${SIDECHAT_LABEL_PREFIX}: Why does the fork exclude the open turn?`,
-    )
-  })
-
-  it('truncates long messages with an ellipsis', () => {
-    const label = sideChatLabel('x'.repeat(80))
-    strictEqual(label, `${SIDECHAT_LABEL_PREFIX}: ${'x'.repeat(48)}…`)
+  it('is the fixed prefix, so no message excerpt reaches the subagent menu', () => {
+    strictEqual(sideChatLabel(), SIDECHAT_LABEL_PREFIX)
   })
 })
 

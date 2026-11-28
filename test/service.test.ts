@@ -62,7 +62,7 @@ describe('create', () => {
     strictEqual(start.provider, 'sidechat')
     strictEqual(start.parent, fakes.parent)
     strictEqual(start.delivery, 'caller')
-    strictEqual(start.label, 'Side chat: Why exclude the open turn?')
+    strictEqual(start.label, 'Side chat')
     deepStrictEqual(start.prompt, [{ type: 'text', text: 'Why exclude the open turn?' }])
     strictEqual(childSessionId, 'child-1')
   })

@@ -21,11 +21,13 @@ import type {
 /** Provider name recorded in every side conversation's descriptor. */
 export const SIDECHAT_PROVIDER = 'sidechat'
 
-/** Start of every side conversation's durable label (catalog row and tab chip). */
+/**
+ * Durable label of every side conversation. Short by design: the parent's
+ * subagent menu renders this label as its row title, and a message excerpt
+ * there is truncated long before it identifies anything, while the child's
+ * own name already distinguishes the rows.
+ */
 export const SIDECHAT_LABEL_PREFIX = 'Side chat'
-
-/** Longest first-message excerpt kept in the label. */
-const LABEL_EXCERPT_LENGTH = 48
 
 /**
  * The balanced completed-turn prefix of the parent's log: every event up to
@@ -57,17 +59,12 @@ export const sideChatProvider: SubagentProvider = {
 }
 
 /**
- * The durable label of one side conversation: the fixed prefix plus a
- * one-line excerpt of the first message.
- * @param prompt - the first message the user typed.
+ * The durable label of one side conversation: the fixed prefix, nothing else.
+ * The first message stays out of every shared surface that renders this label.
  * @returns the label recorded in the child's descriptor and the parent's catalog.
  */
-export function sideChatLabel(prompt: string): string {
-  const line = prompt.replace(/\s+/gu, ' ').trim()
-  const excerpt = line.length > LABEL_EXCERPT_LENGTH
-    ? `${line.slice(0, LABEL_EXCERPT_LENGTH)}…`
-    : line
-  return `${SIDECHAT_LABEL_PREFIX}: ${excerpt}`
+export function sideChatLabel(): string {
+  return SIDECHAT_LABEL_PREFIX
 }
 
 /**
