@@ -15,7 +15,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import { markCallerDelivery } from './delivery.ts'
 import { withoutSideChatNotices } from './notices.ts'
 import { inheritParentPermission } from './permission.ts'
-import { SIDECHAT_CONTEXT, SIDECHAT_PROVIDER, sideChatProvider } from './provider.ts'
+import { SIDECHAT_CONTEXT, SIDECHAT_CONTEXT_BLANK, SIDECHAT_PROVIDER, sideChatProvider } from './provider.ts'
 import { SideChatService } from './service.ts'
 
 /** Required services: the subagent runtime, the agent registry, and durable session storage. */
@@ -48,11 +48,12 @@ export function apply(ctx: Context): void {
       () => child.ctx.systemPrompt.context({
         name: 'sidechat:framing',
         order: child.ctx.systemPrompt.getContextOrder('SUBAGENT_DELEGATION'),
-        text: SIDECHAT_CONTEXT,
+        // The child knows which standing it was created with: inherited history or blank.
+        text: child.session.header.isSeeded ? SIDECHAT_CONTEXT : SIDECHAT_CONTEXT_BLANK,
       }),
       'sidechat: framing',
     ))
-    inheritParentPermission(ctx, child, info.parentSessionId)
+    if (!service.applyPendingPreset(child)) inheritParentPermission(ctx, child, info.parentSessionId)
     // A model choice made while this conversation was cold lands before its
     // first step resolves a route.
     service.applyPendingSelection(child)

@@ -35,7 +35,7 @@ export function parentLog(completed: number, openTurn = false): SessionEvent[] {
 
 /** An agent whose session log is `events`; `onSelect` records model switches. */
 export function fakeAgent(id: string, events: SessionEvent[], ctx?: Context, onSelect?: (selection: unknown) => void): Agent {
-  const header = { id, createdAt: 0, cwd: '/tmp/project' } as unknown as SessionHeader
+  const header = { id, createdAt: 0, cwd: '/tmp/project', isSeeded: true } as unknown as SessionHeader
   const model = { current: () => undefined, select: (selection: unknown) => { onSelect?.(selection) } }
   const agent = { id, session: { header, snapshotEvents: () => events }, model }
   return (ctx === undefined ? agent : { ...agent, ctx }) as unknown as Agent
@@ -93,7 +93,8 @@ export function installFakes(): Fakes {
     },
     async startActivation(spec: SubagentActivationSpec) {
       calls.starts.push(spec)
-      const childId = sid(`child-${nextChild++}`)
+      // A reserved id is honored, exactly as the real manager does.
+      const childId = (spec as { childId?: SessionId }).childId ?? sid(`child-${nextChild++}`)
       // The manager materializes the child with its descriptor; a live child
       // settles (and leaves the registry) once its turn ends.
       logs.set(childId, {

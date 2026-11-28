@@ -10,7 +10,7 @@
  */
 
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session'
 import type {
   ContinuableCreateRequest,
   ContinuableCreateSpec,
@@ -45,12 +45,42 @@ export function completedTurnPrefix(parent: Agent): SessionEvent[] {
   return events.slice(0, lastEnd.seq + 1)
 }
 
-/** The registered backend: continuable children seeded with the parent's completed turns. */
+/**
+ * Seed choices made for a conversation that does not exist yet, by reserved
+ * child id. Creation decides between inheriting the parent's completed turns
+ * and starting blank; the choice is consumed by the provider below.
+ */
+const seedChoices = new Map<SessionId, boolean>()
+
+/**
+ * Record whether the next conversation under `childId` inherits its parent's
+ * completed turns.
+ * @param childId - the reserved child identity.
+ * @param inherit - `false` starts the conversation with no inherited history.
+ */
+export function rememberSeedChoice(childId: SessionId, inherit: boolean): void {
+  seedChoices.set(childId, inherit)
+}
+
+/** Drop a choice whose creation failed, so its id can be reused. */
+export function forgetSeedChoice(childId: SessionId): void {
+  seedChoices.delete(childId)
+}
+
+/** Take one creation's seed choice; omission inherits, as every earlier build did. */
+function takeSeedChoice(childId: SessionId): boolean {
+  const inherit = seedChoices.get(childId)
+  seedChoices.delete(childId)
+  return inherit ?? true
+}
+
+/** The registered backend: continuable children, seeded with the parent's completed turns unless the user asked for a blank one. */
 export const sideChatProvider: SubagentProvider = {
   name: SIDECHAT_PROVIDER,
   capabilities: { agentOptions: true, agentPreset: false, outputSchema: false, depthLimit: false },
   inheritsParentContext: true,
   prepareContinuable(request: ContinuableCreateRequest): Promise<ContinuableCreateSpec> {
+    if (!takeSeedChoice(request.sessionId)) return Promise.resolve({})
     // Captured once at creation: the prefix becomes the child's own durable
     // transcript, so a later cold resume replays it instead of re-forking.
     const seed = completedTurnPrefix(request.parent)
@@ -86,5 +116,16 @@ export const SIDECHAT_CONTEXT
   = 'This conversation is a side conversation the user opened from their main session; '
     + 'it inherits that session\'s history up to the point it was opened. Answer the user '
     + 'directly here as their assistant. There is no delegating agent to report back to: '
+    + 'a permission prompt reaches the user in this conversation, and an operation that is '
+    + 'denied is reported to the user here.'
+
+/**
+ * Framing of a side conversation the user started with a blank context: the
+ * same standing as {@link SIDECHAT_CONTEXT}, without the inherited history.
+ */
+export const SIDECHAT_CONTEXT_BLANK
+  = 'This conversation is a side conversation the user opened from their main session, '
+    + 'started with no inherited history. Answer the user directly here as their assistant, '
+    + 'and ask for any context you need. There is no delegating agent to report back to: '
     + 'a permission prompt reaches the user in this conversation, and an operation that is '
     + 'denied is reported to the user here.'

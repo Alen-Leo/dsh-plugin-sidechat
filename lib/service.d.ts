@@ -39,6 +39,10 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
             readonly provider: string;
             readonly model: string;
         };
+        /** The requested permission preset is not offered by this deployment. */
+        'sidechat/preset-unavailable': {
+            readonly preset: string;
+        };
     }
 }
 /** How long an interrupted side conversation may take to settle before `stop`/`remove` gives up. */
@@ -56,6 +60,8 @@ export interface SideChatCreated {
 export declare class SideChatService extends TypertRemoteService {
     /** Model choices made while a side conversation was cold, applied when it starts. */
     private readonly pendingSelections;
+    /** Permission presets chosen for a conversation that does not exist yet. */
+    private readonly pendingPresets;
     constructor(ctx: Context);
     /**
      * Start a side conversation of `agent`'s session with the user's first message.
@@ -63,10 +69,14 @@ export declare class SideChatService extends TypertRemoteService {
      * @param text - the first message.
      * @param selection - model route chosen for this conversation, or omission to
      *   inherit the parent's current one.
+     * @param preset - permission preset chosen for this conversation, or omission
+     *   to mirror the parent's.
+     * @param inheritContext - `false` starts the conversation with no inherited
+     *   history; omission inherits, and then the parent needs a completed turn.
      * @param signal - carrier cancellation.
      * @returns the child identity, for the `subagentchat` sidebar address.
      */
-    create(agent: Agent, text: string, selection: ModelSelection | undefined, signal: AbortSignal): Promise<SideChatCreated>;
+    create(agent: Agent, text: string, selection: ModelSelection | undefined, preset: string | undefined, inheritContext: boolean | undefined, signal: AbortSignal): Promise<SideChatCreated>;
     /**
      * Record a model and reasoning choice for one side conversation. A live child
      * records it durably on its own log, which the next step and every resume read;
@@ -86,6 +96,24 @@ export declare class SideChatService extends TypertRemoteService {
      *   `sidechat/model-unavailable` when the Host cannot resolve the route.
      */
     private resolveRoute;
+    /**
+     * Validate one requested permission preset against this deployment's table.
+     * `auto` is refused here: its admission is an integration gate that must run
+     * on a live session, not inside the creation hook.
+     * @param preset - the client's preset name, or omission to mirror the parent.
+     * @returns the accepted preset name, or `undefined`.
+     * @throws {RemoteError} `gateway/bad-request` for an unknown name and
+     *   `sidechat/preset-unavailable` when the deployment does not offer it.
+     */
+    private resolvePreset;
+    /**
+     * Apply the preset chosen for a conversation that was just created. Runs from
+     * `subagent/start`; a deployment that refuses the switch falls back to the
+     * parent mirror.
+     * @param child - the side conversation that just started.
+     * @returns whether the chosen preset was applied.
+     */
+    applyPendingPreset(child: Agent): boolean;
     /**
      * Apply a choice recorded while the side conversation was cold. Runs from
      * `subagent/start`, before the first step can resolve a model.

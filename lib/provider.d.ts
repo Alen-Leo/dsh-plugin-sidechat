@@ -9,7 +9,7 @@
  * @module dsh-plugin-sidechat/provider
  */
 import type { Agent } from '@deepseek-ai/dsh-agent';
-import type { SessionEvent } from '@deepseek-ai/dsh-session';
+import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session';
 import type { SubagentDescriptorData, SubagentProvider } from '@deepseek-ai/dsh-subagent';
 /** Provider name recorded in every side conversation's descriptor. */
 export declare const SIDECHAT_PROVIDER = "sidechat";
@@ -28,7 +28,16 @@ export declare const SIDECHAT_LABEL_PREFIX = "Side chat";
  * @returns the seed events, contiguous from seq 0; empty before any completed turn.
  */
 export declare function completedTurnPrefix(parent: Agent): SessionEvent[];
-/** The registered backend: continuable children seeded with the parent's completed turns. */
+/**
+ * Record whether the next conversation under `childId` inherits its parent's
+ * completed turns.
+ * @param childId - the reserved child identity.
+ * @param inherit - `false` starts the conversation with no inherited history.
+ */
+export declare function rememberSeedChoice(childId: SessionId, inherit: boolean): void;
+/** Drop a choice whose creation failed, so its id can be reused. */
+export declare function forgetSeedChoice(childId: SessionId): void;
+/** The registered backend: continuable children, seeded with the parent's completed turns unless the user asked for a blank one. */
 export declare const sideChatProvider: SubagentProvider;
 /**
  * The durable label of one side conversation: the fixed prefix, nothing else.
@@ -49,3 +58,8 @@ export declare function isSideChatDescriptor(descriptor: SubagentDescriptorData 
  * routes denials to a delegating agent that does not exist here.
  */
 export declare const SIDECHAT_CONTEXT: string;
+/**
+ * Framing of a side conversation the user started with a blank context: the
+ * same standing as {@link SIDECHAT_CONTEXT}, without the inherited history.
+ */
+export declare const SIDECHAT_CONTEXT_BLANK: string;

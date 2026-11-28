@@ -11,6 +11,7 @@
  * @module dsh-plugin-sidechat/service
  */
 
+import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -23,7 +24,9 @@ import type { SubagentDescriptorData } from '@deepseek-ai/dsh-subagent'
 import { foldSubagentDescriptor } from '@deepseek-ai/dsh-subagent'
 import type {} from '@deepseek-ai/dsh-storage-domain'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
-import { completedTurnPrefix, isSideChatDescriptor, SIDECHAT_PROVIDER, sideChatLabel } from './provider.ts'
+import {
+  completedTurnPrefix, forgetSeedChoice, isSideChatDescriptor, rememberSeedChoice, SIDECHAT_PROVIDER, sideChatLabel,
+} from './provider.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -44,8 +47,13 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'sidechat/busy': { readonly childSessionId: SessionId }
     /** The provider/model route is not available on this Host. */
     'sidechat/model-unavailable': { readonly provider: string, readonly model: string }
+    /** The requested permission preset is not offered by this deployment. */
+    'sidechat/preset-unavailable': { readonly preset: string }
   }
 }
+
+/** Preset values a side conversation may be started with; `auto` keeps its own admission. */
+const STARTABLE_PRESETS = new Set(['read-only', 'workspace-write', 'danger-full-access'])
 
 /** The one LLM registry call a model choice is validated through. */
 interface LlmRouteResolver {
@@ -92,6 +100,8 @@ interface OwnDescriptor {
 export class SideChatService extends TypertRemoteService {
   /** Model choices made while a side conversation was cold, applied when it starts. */
   private readonly pendingSelections = new Map<SessionId, ModelSelection>()
+  /** Permission presets chosen for a conversation that does not exist yet. */
+  private readonly pendingPresets = new Map<SessionId, string>()
 
   constructor(ctx: Context) {
     super(ctx, 'sidechat')
@@ -103,16 +113,28 @@ export class SideChatService extends TypertRemoteService {
    * @param text - the first message.
    * @param selection - model route chosen for this conversation, or omission to
    *   inherit the parent's current one.
+   * @param preset - permission preset chosen for this conversation, or omission
+   *   to mirror the parent's.
+   * @param inheritContext - `false` starts the conversation with no inherited
+   *   history; omission inherits, and then the parent needs a completed turn.
    * @param signal - carrier cancellation.
    * @returns the child identity, for the `subagentchat` sidebar address.
    */
   @Remote({ resources: { session: (agent) => agent } })
-  async create(agent: Agent, text: string, selection: ModelSelection | undefined, signal: AbortSignal): Promise<SideChatCreated> {
+  async create(
+    agent: Agent,
+    text: string,
+    selection: ModelSelection | undefined,
+    preset: string | undefined,
+    inheritContext: boolean | undefined,
+    signal: AbortSignal,
+  ): Promise<SideChatCreated> {
     const prompt = text.trim()
     if (prompt === '') {
       throw new RemoteError('sidechat/invalid-prompt', 'the first message must not be empty', {})
     }
-    if (completedTurnPrefix(agent).length === 0) {
+    const inherit = inheritContext ?? true
+    if (inherit && completedTurnPrefix(agent).length === 0) {
       throw new RemoteError(
         'sidechat/no-context',
         'the session has no completed turn yet, so there is no context to inherit',
@@ -120,17 +142,30 @@ export class SideChatService extends TypertRemoteService {
       )
     }
     const agentOptions = selection === undefined ? undefined : await this.resolveRoute(selection)
-    const activation = await this.ctx.subagents.startActivation({
-      provider: SIDECHAT_PROVIDER,
-      parent: agent,
-      label: sideChatLabel(),
-      prompt: [{ type: 'text', text: prompt }],
-      ...(agentOptions === undefined ? {} : { agentOptions }),
-      signal,
-      // Caller delivery: the main conversation is never notified about the side conversation.
-      delivery: 'caller',
-    })
-    return { childSessionId: activation.childId }
+    const chosenPreset = this.resolvePreset(preset)
+    // The reserved id is how the seed choice and the preset reach `subagent/start`
+    // and the provider: both run inside this call, before it returns.
+    const childId = randomUUID() as unknown as SessionId
+    rememberSeedChoice(childId, inherit)
+    if (chosenPreset !== undefined) this.pendingPresets.set(childId, chosenPreset)
+    try {
+      const activation = await this.ctx.subagents.startActivation({
+        provider: SIDECHAT_PROVIDER,
+        parent: agent,
+        label: sideChatLabel(),
+        prompt: [{ type: 'text', text: prompt }],
+        ...(agentOptions === undefined ? {} : { agentOptions }),
+        childId,
+        signal,
+        // Caller delivery: the main conversation is never notified about the side conversation.
+        delivery: 'caller',
+      })
+      return { childSessionId: activation.childId }
+    } catch (error: unknown) {
+      forgetSeedChoice(childId)
+      this.pendingPresets.delete(childId)
+      throw error
+    }
   }
 
   /**
@@ -180,6 +215,54 @@ export class SideChatService extends TypertRemoteService {
       }
     }
     return selected
+  }
+
+  /**
+   * Validate one requested permission preset against this deployment's table.
+   * `auto` is refused here: its admission is an integration gate that must run
+   * on a live session, not inside the creation hook.
+   * @param preset - the client's preset name, or omission to mirror the parent.
+   * @returns the accepted preset name, or `undefined`.
+   * @throws {RemoteError} `gateway/bad-request` for an unknown name and
+   *   `sidechat/preset-unavailable` when the deployment does not offer it.
+   */
+  private resolvePreset(preset: string | undefined): string | undefined {
+    if (preset === undefined) return undefined
+    const name = typeof preset === 'string' ? preset.trim() : ''
+    if (name === '') throw new RemoteError('gateway/bad-request', 'a permission preset needs a name', {})
+    const presets = this.ctx.get('permissionPresets')
+    if (presets === undefined) {
+      throw new RemoteError('sidechat/preset-unavailable', 'this deployment composes no permission presets', { preset: name })
+    }
+    if (!presets.names.includes(name) || !STARTABLE_PRESETS.has(name)) {
+      throw new RemoteError('sidechat/preset-unavailable', `unknown permission preset "${name}"`, { preset: name })
+    }
+    return name
+  }
+
+  /**
+   * Apply the preset chosen for a conversation that was just created. Runs from
+   * `subagent/start`; a deployment that refuses the switch falls back to the
+   * parent mirror.
+   * @param child - the side conversation that just started.
+   * @returns whether the chosen preset was applied.
+   */
+  applyPendingPreset(child: Agent): boolean {
+    const preset = this.pendingPresets.get(child.id)
+    if (preset === undefined) return false
+    this.pendingPresets.delete(child.id)
+    const presets = this.ctx.get('permissionPresets')
+    if (presets === undefined) return false
+    try {
+      presets.set(child.session, preset)
+      return true
+    } catch (error: unknown) {
+      this.ctx.logger.warn(
+        `sidechat: could not apply permission preset "${preset}" to side conversation ${child.id}: `
+        + (error instanceof Error ? error.message : String(error)),
+      )
+      return false
+    }
   }
 
   /**
@@ -300,6 +383,7 @@ export class SideChatService extends TypertRemoteService {
   /** Delete the transcript directory and the cached projections of one session. */
   private async deleteRecords(childSessionId: SessionId): Promise<void> {
     this.pendingSelections.delete(childSessionId)
+    this.pendingPresets.delete(childSessionId)
     const snapshot = await this.ctx.sessionPersistence.stat(childSessionId)
     if (snapshot?.location !== undefined) {
       // The JSONL backend gives each session a directory of its own below the project directory.
