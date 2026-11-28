@@ -38,6 +38,7 @@ const primitives = {
       }, typeof item.label === 'string' ? item.label : item.id))
       : null),
   IconDataOutlineRegular: () => React.createElement('svg', { 'data-glyph': 'model' }),
+  IconChevronDownOutlineRegular: () => React.createElement('svg', { 'data-glyph': 'chevron' }),
   QuotePreview: ({ text, removal }: { text: string, removal?: { label: string, onRemove: () => void } }) => React.createElement('span', {
     'data-quote-preview': '',
     'data-quote-text': text,
