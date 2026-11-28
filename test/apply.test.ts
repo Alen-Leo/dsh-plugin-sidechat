@@ -76,6 +76,22 @@ describe('apply', () => {
     deepStrictEqual(switches, [{ id: 'child-1', name: 'workspace-write' }])
   })
 
+  it('marks a side conversation caller-delivered so its settlement never wakes the main conversation', async () => {
+    const fakes = installFakes()
+    await fakes.ctx.plugin(sidechat)
+    fakes.live.set(sid('child-1'), fakeAgent('child-1', [], fakes.ctx))
+    fakes.live.set(sid('child-2'), fakeAgent('child-2', [], fakes.ctx))
+    // A resumed activation enters the manager on the parent default.
+    fakes.resident.set(sid('child-1'), { delivery: 'parent' })
+    fakes.resident.set(sid('child-2'), { delivery: 'parent' })
+
+    await fakes.ctx.parallel('subagent/start', started('sidechat', 'child-1'))
+    await fakes.ctx.parallel('subagent/start', started('fork', 'child-2'))
+
+    strictEqual(fakes.resident.get(sid('child-1'))!.delivery, 'caller')
+    strictEqual(fakes.resident.get(sid('child-2'))!.delivery, 'parent')
+  })
+
   it('keeps the main conversation\'s steps free of side conversations\' settlement notices', async () => {
     const fakes = installFakes()
     const fiber = await fakes.ctx.plugin(sidechat)

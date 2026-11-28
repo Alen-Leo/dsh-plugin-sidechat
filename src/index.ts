@@ -12,6 +12,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-workspace'
 import type { SessionId } from '@deepseek-ai/dsh-session'
+import { markCallerDelivery } from './delivery.ts'
 import { withoutSideChatNotices } from './notices.ts'
 import { inheritParentPermission } from './permission.ts'
 import { SIDECHAT_CONTEXT, SIDECHAT_PROVIDER, sideChatProvider } from './provider.ts'
@@ -38,6 +39,9 @@ export function apply(ctx: Context): void {
   ctx.on('subagent/start', (info) => {
     if (info.provider !== SIDECHAT_PROVIDER) return
     sideChats.add(info.id)
+    // A resumed side conversation is parent-delivered in the runtime's eyes;
+    // switch it back so its settlement never wakes the main conversation.
+    markCallerDelivery(ctx, info.id)
     const child = ctx.agents.get(info.id)
     if (child === undefined) return
     framings.set(info.id, child.ctx.effect(

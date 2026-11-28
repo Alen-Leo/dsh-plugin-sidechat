@@ -53,6 +53,8 @@ export interface Fakes {
   readonly calls: FakeCalls
   /** Live agents by session id; the plugin reads it through `ctx.agents.get`. */
   readonly live: Map<SessionId, Agent>
+  /** Live activations the fake manager would hold, by child session id. */
+  readonly resident: Map<SessionId, { delivery: 'parent' | 'caller' }>
   /** Children whose interrupt is ignored, as pending inbox work would cause. */
   readonly interruptImmune: Set<SessionId>
   /** Children whose projection-cache delete fails. */
@@ -78,9 +80,12 @@ export function installFakes(): Fakes {
   const transcripts = new Map<SessionId, string>()
   const catalogs = new Map<SessionId, SubagentDescendantListEntry[]>()
   const contexts: Array<{ readonly name: string, readonly text: string }> = []
+  const resident = new Map<SessionId, { delivery: 'parent' | 'caller' }>()
   let nextChild = 1
 
   const subagents = {
+    // The private manager face the delivery probe reaches through the service.
+    manager: { resident },
     registerProvider(provider: SubagentProvider): () => void {
       calls.providers.push(provider)
       return () => { calls.providers.splice(calls.providers.indexOf(provider), 1) }
@@ -170,7 +175,7 @@ export function installFakes(): Fakes {
   ctx.reflect.provide('sessionPersistence', sessionPersistence as never)
   ctx.reflect.provide('storageDomain', storageDomain as never)
   ctx.reflect.provide('systemPrompt', systemPrompt as never)
-  return { ctx, calls, live, interruptImmune, cacheFailures, logs, transcripts, catalogs, contexts }
+  return { ctx, calls, live, resident, interruptImmune, cacheFailures, logs, transcripts, catalogs, contexts }
 }
 
 /** A catalog row for a continuable child of `parentId`. */
