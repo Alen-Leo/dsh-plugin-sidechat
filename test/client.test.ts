@@ -66,7 +66,7 @@ describe('client bundle', () => {
     inject.loadPermissionNames()
     inject.loadPermissionNames()
     await new Promise(resolve => setTimeout(resolve, 0))
-    deepStrictEqual(harness.calls.map(call => call.endpoint), ['permissionPresets/catalog'])
+    deepStrictEqual(harness.calls, [{ endpoint: 'permissionPresets/catalog', args: {} }])
     strictEqual(inject.hooks.permissionNames.getSnapshot().get('workspace-write'), 'Workspace Write')
   })
 
@@ -102,3 +102,27 @@ describe('client bundle', () => {
     deepStrictEqual(harness.notices[1], { text: 'notify.deleted', success: true })
   })
 })
+
+  it('reads the model catalog once for the model chip, with gateway-shaped arguments', async () => {
+    const harness = await loadClient()
+    harness.responses['session/modelCatalog'] = {
+      ok: true,
+      value: { groups: [{ id: 'prov', name: 'Prov', models: [{ id: 'deep', name: 'Deep', reasoning: { efforts: [{ id: 'high', name: 'High' }] } }] }] },
+    }
+    const registration = harness.registrations.find(entry => entry.name === 'conversation.input.right')!
+    const inject = (registration.inject as (sessionId: string) => {
+      loadModels: () => void
+      hooks: { models: { getSnapshot: () => Map<string, unknown> } }
+    })('child-side')
+    inject.loadModels()
+    inject.loadModels()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    deepStrictEqual(harness.calls, [{ endpoint: 'session/modelCatalog', args: {} }])
+    deepStrictEqual(inject.hooks.models.getSnapshot().get('prov/deep'), {
+      provider: 'prov',
+      id: 'deep',
+      name: 'Deep',
+      providerName: 'Prov',
+      efforts: [{ id: 'high', name: 'High' }],
+    })
+  })
