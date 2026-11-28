@@ -30,6 +30,10 @@ interface Panel {
   readonly created: string[]
   /** Model selection sent with each create call (undefined = inherit the parent). */
   readonly selections: unknown[]
+  /** Permission preset sent with each create call (undefined = mirror the parent). */
+  readonly presets: unknown[]
+  /** Whether each create call inherits the parent's context. */
+  readonly inherits: unknown[]
   readonly opened: Array<{ address: string, options: unknown }>
   readonly textarea: ReactTestInstance
   readonly button: ReactTestInstance
@@ -52,6 +56,8 @@ async function mountPanel(options: {
   projections?: Projections
   /** Preset display names the process catalog would report, by value. */
   presetNames?: Map<string, string>
+  /** Presets the panel may start a conversation on. */
+  presetOptions?: Array<{ value: string, name: string }>
   /** Record whether the panel asked for the catalog once. */
   loads?: { count: number }
   /** The occurrence's address: where quotes for this panel are filed. */
@@ -62,14 +68,19 @@ async function mountPanel(options: {
   const harness = options.harness ?? await loadClient()
   const created: string[] = []
   const selections: unknown[] = []
+  const presets: unknown[] = []
+  const inherits: unknown[] = []
   const opened: Array<{ address: string, options: unknown }> = []
   const presetNames = options.presetNames ?? new Map<string, string>()
   const renderer = await mount(harness.components.get('sidebar.right.pane.tab')!, {
     sessionId: 'session-1',
     useSession: (selector: (snapshot: object) => unknown) => selector({ blank: false, awaitingFirstTurn: false, ...options.session }),
     useProjection: (key: keyof Projections) => (options.projections ?? {})[key],
-    usePermissionNames: (selector: (names: Map<string, string>) => unknown) => selector(presetNames),
-    loadPermissionNames: () => {
+    usePermissionCatalog: (selector: (state: { names: Map<string, string>, options: Array<{ value: string, name: string }> }) => unknown) => selector({
+      names: presetNames,
+      options: options.presetOptions ?? [],
+    }),
+    loadPermissions: () => {
       if (options.loads !== undefined) options.loads.count += 1
     },
     useModels: (selector: (models: Map<string, unknown>) => unknown) => selector(options.models ?? new Map()),
@@ -82,16 +93,18 @@ async function mountPanel(options: {
       },
     }),
     t,
-    create: async (text: string, selection?: unknown) => {
+    create: async (text: string, selection?: unknown, preset?: unknown, inherit?: unknown) => {
       created.push(text)
       selections.push(selection)
+      presets.push(preset)
+      inherits.push(inherit)
       return options.create === undefined ? harness.rpcResult : options.create(text, selection)
     },
   })
   const textarea = () => renderer.root.findByType('textarea')
   const button = () => renderer.root.findByProps({ className: 'dsh-sidechat-send' })
   return {
-    renderer, harness, created, selections, opened,
+    renderer, harness, created, selections, presets, inherits, opened,
     get textarea() { return textarea() },
     get button() { return button() },
   }
@@ -120,6 +133,28 @@ describe('start panel', () => {
     strictEqual(panel.renderer.root.findByProps({ role: 'status' }).children.join(''), 'start.no-context')
     strictEqual(panel.textarea.props.disabled, true)
     strictEqual(panel.button.props.disabled, true)
+  })
+
+  it('starts on an inherited context and only a blank one needs no parent turn', async () => {
+    const inherited = await mountPanel({ session: { awaitingFirstTurn: true } })
+    strictEqual(inherited.button.props.disabled, true)
+    // A blank conversation can start without any completed parent turn.
+    const harness = inherited.harness
+    const blank = await mountPanel({ harness, session: { awaitingFirstTurn: true } })
+    await act(async () => { blank.renderer.root.findByProps({ className: 'dsh-sidechat-contextchip' }).props.onClick() })
+    await act(async () => { blank.renderer.root.findByProps({ 'data-menu-item': 'blank' }).props.onClick() })
+    strictEqual(blank.textarea.props.disabled, false)
+    strictEqual(blank.renderer.root.findAllByProps({ role: 'status' }).length, 0)
+    await type(blank, 'no context needed')
+    strictEqual(blank.button.props.disabled, false)
+    await clickSend(blank)
+    deepStrictEqual(blank.inherits, [false])
+    deepStrictEqual(blank.created, ['no context needed'])
+    // The default is inheritance, sent explicitly.
+    const plain = await mountPanel()
+    await type(plain, 'hi')
+    await clickSend(plain)
+    deepStrictEqual(plain.inherits, [true])
   })
 
   it('creates the side conversation with the trimmed message and opens it in place', async () => {
@@ -164,7 +199,7 @@ describe('start panel', () => {
     // The permission chip reads the parent's preset with the composer's wording and glyph.
     const chip = panel.renderer.root.findByProps({ className: 'dsh-sidechat-permission' })
     strictEqual(panel.renderer.root.findByProps({ className: 'dsh-sidechat-permission-label' }).children.join(''), 'preset.workspaceWrite')
-    strictEqual(chip.props['aria-label'], 'permission.follows')
+    strictEqual(chip.props['aria-label'], 'permission.pick:{"name":"preset.workspaceWrite"}')
     strictEqual(panel.renderer.root.findAllByProps({ 'data-glyph': 'workspace-write' }).length, 1)
     // The context reading matches the composer meter: 30k of a 200k window.
     strictEqual(panel.renderer.root.findByProps({ className: 'dsh-sidechat-context' }).props['aria-label'], 'context.inherited:{"percent":"15"}')
@@ -181,16 +216,22 @@ describe('start panel', () => {
     })
     // The inherited route is what the panel shows before the first message.
     const label = () => panel.renderer.root.findByProps({ className: 'dsh-sidechat-model-label' }).children.join('')
+    const effort = () => panel.renderer.root.findByProps({ className: 'dsh-sidechat-effort-label' }).children.join('')
+    const trigger = () => panel.renderer.root.findByProps({ className: 'dsh-sidechat-model-trigger' })
     strictEqual(label(), 'Deep')
-    strictEqual(panel.renderer.root.findByProps({ className: 'dsh-sidechat-effort-trigger' }).children.join(''), 'High')
-    // Pick another route, then a reasoning effort for the inherited one.
-    await act(async () => { panel.renderer.root.findByProps({ className: 'dsh-sidechat-model-trigger' }).props.onClick() })
+    strictEqual(effort(), 'High')
+    // The menu mirrors the composer's: a Model row and a Reasoning level row.
+    await act(async () => { trigger().props.onClick() })
+    await act(async () => { panel.renderer.root.findByProps({ 'data-menu-item': 'model' }).props.onClick() })
     await act(async () => { panel.renderer.root.findByProps({ 'data-menu-item': 'prov/fast' }).props.onClick() })
     strictEqual(label(), 'Fast')
-    await act(async () => { panel.renderer.root.findByProps({ className: 'dsh-sidechat-model-trigger' }).props.onClick() })
+    await act(async () => { trigger().props.onClick() })
+    await act(async () => { panel.renderer.root.findByProps({ 'data-menu-item': 'model' }).props.onClick() })
     await act(async () => { panel.renderer.root.findByProps({ 'data-menu-item': 'prov/deep' }).props.onClick() })
-    await act(async () => { panel.renderer.root.findByProps({ className: 'dsh-sidechat-effort-trigger' }).props.onClick() })
+    await act(async () => { trigger().props.onClick() })
+    await act(async () => { panel.renderer.root.findByProps({ 'data-menu-item': 'effort' }).props.onClick() })
     await act(async () => { panel.renderer.root.findByProps({ 'data-menu-item': 'high' }).props.onClick() })
+    strictEqual(effort(), 'High')
     await type(panel, 'hello')
     await clickSend(panel)
     deepStrictEqual(panel.created, ['hello'])
@@ -211,6 +252,24 @@ describe('start panel', () => {
     await type(bare, 'hi')
     await clickSend(bare)
     deepStrictEqual(bare.selections, [undefined])
+  })
+
+  it('starts on the main session\'s permission unless another one is picked here', async () => {
+    const panel = await mountPanel({
+      projections: { permissions: { currentValue: 'workspace-write' } },
+      presetNames: new Map([['workspace-write', 'Workspace Write'], ['danger-full-access', 'Full access']]),
+      presetOptions: [{ value: 'workspace-write', name: 'Workspace Write' }, { value: 'danger-full-access', name: 'Full access' }],
+    })
+    const chip = () => panel.renderer.root.findByProps({ className: 'dsh-sidechat-permission' })
+    // The inherited preset is what the chip shows first.
+    strictEqual(panel.renderer.root.findByProps({ className: 'dsh-sidechat-permission-label' }).children.join(''), 'preset.workspaceWrite')
+    await act(async () => { chip().props.onClick() })
+    await act(async () => { panel.renderer.root.findByProps({ 'data-menu-item': 'danger-full-access' }).props.onClick() })
+    strictEqual(panel.renderer.root.findByProps({ className: 'dsh-sidechat-permission-label' }).children.join(''), 'preset.fullAccess')
+    await type(panel, 'hi')
+    await clickSend(panel)
+    deepStrictEqual(panel.selections, [undefined])
+    deepStrictEqual(panel.presets, ['danger-full-access'])
   })
 
   it('labels a preset the deployment renamed with its own name and no glyph', async () => {
@@ -541,17 +600,23 @@ describe('model chip', () => {
   it('shows the route and its reasoning, and switches the model alone or with effort', async () => {
     const chip = await mountChip(await loadClient())
     strictEqual(chip.renderer.root.findByProps({ className: 'dsh-sidechat-model-label' }).children.join(''), 'Deep')
-    strictEqual(chip.button('dsh-sidechat-effort-trigger').children.join(''), 'High')
-    // Model menu: every catalog route, the current one marked.
+    strictEqual(chip.renderer.root.findByProps({ className: 'dsh-sidechat-effort-label' }).children.join(''), 'High')
+    // Root menu: the composer's two rows; each drills into its list.
     await act(async () => { chip.button('dsh-sidechat-model-trigger').props.onClick() })
+    strictEqual(chip.renderer.root.findAllByProps({ 'data-menu-item': 'model' }).length, 1)
+    strictEqual(chip.renderer.root.findAllByProps({ 'data-menu-item': 'effort' }).length, 1)
+    await act(async () => { chip.renderer.root.findByProps({ 'data-menu-item': 'model' }).props.onClick() })
     const rows = chip.renderer.root.findAllByProps({ 'data-menu-item': 'prov/fast' })
     strictEqual(rows.length, 1)
     await act(async () => { rows[0]!.props.onClick() })
     deepStrictEqual(chip.picks, [{ provider: 'prov', model: 'fast' }])
-    // Reasoning menu: the default row plus each effort.
-    await act(async () => { chip.button('dsh-sidechat-effort-trigger').props.onClick() })
+    // Reasoning pane: back row, the default, and each effort.
+    await act(async () => { chip.button('dsh-sidechat-model-trigger').props.onClick() })
+    await act(async () => { chip.renderer.root.findByProps({ 'data-menu-item': 'effort' }).props.onClick() })
+    strictEqual(chip.renderer.root.findAllByProps({ 'data-menu-item': 'back' }).length, 1)
     await act(async () => { chip.renderer.root.findByProps({ 'data-menu-item': 'high' }).props.onClick() })
-    await act(async () => { chip.button('dsh-sidechat-effort-trigger').props.onClick() })
+    await act(async () => { chip.button('dsh-sidechat-model-trigger').props.onClick() })
+    await act(async () => { chip.renderer.root.findByProps({ 'data-menu-item': 'effort' }).props.onClick() })
     await act(async () => { chip.renderer.root.findByProps({ 'data-menu-item': '' }).props.onClick() })
     deepStrictEqual(chip.picks.slice(1), [
       { provider: 'prov', model: 'deep', reasoningEffort: 'high' },
@@ -564,6 +629,7 @@ describe('model chip', () => {
       selectModel: async () => { throw new Error('route gone') },
     })
     await act(async () => { chip.button('dsh-sidechat-model-trigger').props.onClick() })
+    await act(async () => { chip.renderer.root.findByProps({ 'data-menu-item': 'model' }).props.onClick() })
     await act(async () => { chip.renderer.root.findByProps({ 'data-menu-item': 'prov/fast' }).props.onClick() })
     strictEqual(chip.notices.length, 1)
     strictEqual(chip.notices[0]!.text, 'model.failure:{"message":"route gone"}')

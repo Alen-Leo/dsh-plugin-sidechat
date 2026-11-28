@@ -55,19 +55,26 @@ describe('client bundle', () => {
     deepStrictEqual(harness.calls, [{ endpoint: 'sidechat/stop', args: { agentId: 'session-1', childSessionId: 'child-side' } }])
   })
 
-  it('reads the preset catalog once for the start panel\'s read-only permission chip', async () => {
+  it('reads the preset catalog once for the start panel\'s permission picker', async () => {
     const harness = await loadClient()
+    harness.responses['permissionPresets/catalog'] = {
+      ok: true,
+      value: { options: [{ value: 'workspace-write', name: 'Workspace Write' }, { value: 'auto', name: 'Auto review' }] },
+    }
     const registration = harness.registrations.find(entry => entry.name === 'sidebar.right.pane.tab')!
     const inject = (registration.inject as (sessionId: string) => {
-      loadPermissionNames: () => void
-      hooks: { permissionNames: { getSnapshot: () => Map<string, string> } }
+      loadPermissions: () => void
+      hooks: { permissionCatalog: { getSnapshot: () => { names: Map<string, string>, options: Array<{ value: string, name: string }> } } }
     })('session-1')
-    harness.rpcResult = { ok: true, value: { options: [{ value: 'workspace-write', name: 'Workspace Write' }] } }
-    inject.loadPermissionNames()
-    inject.loadPermissionNames()
+    inject.loadPermissions()
+    inject.loadPermissions()
     await new Promise(resolve => setTimeout(resolve, 0))
     deepStrictEqual(harness.calls, [{ endpoint: 'permissionPresets/catalog', args: {} }])
-    strictEqual(inject.hooks.permissionNames.getSnapshot().get('workspace-write'), 'Workspace Write')
+    const state = inject.hooks.permissionCatalog.getSnapshot()
+    strictEqual(state.names.get('workspace-write'), 'Workspace Write')
+    // Auto cannot start a conversation: it keeps its admission gate on a live session.
+    deepStrictEqual(state.options, [{ value: 'workspace-write', name: 'Workspace Write' }])
+    strictEqual(state.names.get('auto'), 'Auto review')
   })
 
   it('offers the delete action last, separated, and only on a side conversation tab', async () => {
@@ -102,6 +109,32 @@ describe('client bundle', () => {
     deepStrictEqual(harness.notices[1], { text: 'notify.deleted', success: true })
   })
 })
+
+  it('sends the first message with the model, permission and context picked in the panel', async () => {
+    const harness = await loadClient()
+    const registration = harness.registrations.find(entry => entry.name === 'sidebar.right.pane.tab')!
+    const inject = (registration.inject as (sessionId: string) => {
+      create: (text: string, selection?: unknown, preset?: unknown, inherit?: unknown) => Promise<unknown>
+    })('session-1')
+
+    await inject.create('hello', { provider: 'p', model: 'm', reasoningEffort: 'high' }, 'danger-full-access', false)
+    // Omission keeps the inheritance default: the fields are absent, not undefined.
+    await inject.create('plain')
+
+    deepStrictEqual(harness.calls, [
+      {
+        endpoint: 'sidechat/create',
+        args: {
+          agentId: 'session-1',
+          text: 'hello',
+          selection: { provider: 'p', model: 'm', reasoningEffort: 'high' },
+          preset: 'danger-full-access',
+          inheritContext: false,
+        },
+      },
+      { endpoint: 'sidechat/create', args: { agentId: 'session-1', text: 'plain' } },
+    ])
+  })
 
   it('reads the model catalog once for the model chip, with gateway-shaped arguments', async () => {
     const harness = await loadClient()
