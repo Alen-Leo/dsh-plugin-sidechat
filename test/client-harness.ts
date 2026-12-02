@@ -39,6 +39,7 @@ const primitives = {
       : null),
   IconDataOutlineRegular: () => React.createElement('svg', { 'data-glyph': 'model' }),
   IconChevronDownOutlineRegular: () => React.createElement('svg', { 'data-glyph': 'chevron' }),
+  IconPaperclipOutlineRegular: () => React.createElement('svg', { 'data-glyph': 'paperclip' }),
   QuotePreview: ({ text, removal }: { text: string, removal?: { label: string, onRemove: () => void } }) => React.createElement('span', {
     'data-quote-preview': '',
     'data-quote-text': text,
@@ -78,6 +79,20 @@ export interface ClientHarness {
   readonly responses: Record<string, { ok: boolean, value?: unknown, error?: { code: string, message: string } }>
   /** The outcome every unconfigured Host call answers with; tests reassign it to exercise failures. */
   rpcResult: { ok: boolean, value?: unknown, error?: { code: string, message: string } }
+  /** Every `commandUi.register` contribution, in order. */
+  readonly contributions: Registration[]
+  /** Every `conversation.createDrafts` call: the session, the files, and whether they upload. */
+  readonly drafts: Array<{ sessionId: string, files: File[], uploadImages: boolean }>
+  /** Draft lists handed back to `conversation.releaseDraftAttachments`. */
+  readonly released: unknown[][]
+  /** Id arrays the composer's `input.addAttachments` accepted or refused, in order. */
+  readonly attachments: Array<{ ids: string[], accepted: boolean }>
+  /** Whether the composer accepts attachments (false stands in for a busy admission phase). */
+  readonly composer: { acceptsAttachments: boolean }
+  /** Optional services the bundle reaches through `ctx.inject`; a test may delete one. */
+  readonly optional: Record<string, unknown>
+  /** The conversation service as the bundle sees it; a test may remove a method to exercise its absence. */
+  readonly conversation: Record<string, unknown>
 }
 
 export const sideChatTab: TestTab = {
@@ -92,7 +107,12 @@ export const forkTab: TestTab = {
 /** The bundle's registered factory; `window.__ModuleLoader__.load` receives it once, on first import. */
 let definitions: Array<{ factory: (require: (id: string) => unknown) => unknown }> | undefined
 
-export async function loadClient(): Promise<ClientHarness> {
+/**
+ * Apply the bundle over a fresh recording context.
+ * @param options - `without` names optional services the deployment lacks.
+ * @returns the harness over the registrations the apply made.
+ */
+export async function loadClient(options: { without?: readonly string[] } = {}): Promise<ClientHarness> {
   const registrations: Registration[] = []
   const components = new Map<string, React.ComponentType<never>>()
   const closeHandlers = new Map<string, (sessionId: string, tab: TestTab) => void>()
@@ -109,9 +129,18 @@ export async function loadClient(): Promise<ClientHarness> {
   /** Mutable box so reassigning `harness.rpcResult` reaches the Host call closure. */
   const rpc = { result: { ok: true, value: { childSessionId: 'child-side' } } as ClientHarness['rpcResult'] }
   const responses: ClientHarness['responses'] = {}
+  const contributions: Registration[] = []
+  const drafts: ClientHarness['drafts'] = []
+  const released: unknown[][] = []
+  const attachments: ClientHarness['attachments'] = []
+  const composer = { acceptsAttachments: true }
+  // `child-side` is a live side conversation; `child-fork` is another backend's
+  // child; `child-side-fork` is a session forked FROM a side conversation: the
+  // copied log keeps the side-chat label, but it has no parent address.
   const byId = {
     'child-side': { projectionValues: { subagent: { label: 'Side chat: why?' } } },
     'child-fork': { projectionValues: { subagent: { label: 'task' } } },
+    'child-side-fork': { projectionValues: { subagent: { label: 'Side chat: why?' } } },
   }
   if (definitions === undefined) {
     definitions = []
@@ -126,11 +155,16 @@ export async function loadClient(): Promise<ClientHarness> {
     if (id === '@deepseek-ai/dsh-client-ui-primitives') return primitives
     throw new Error(`unexpected module ${id}`)
   }) as ClientHarness['plugin']
+  /** Optional services the bundle reaches through `ctx.inject`; present unless a test deletes one. */
+  const optional: Record<string, unknown> = {
+    commandUi: { register: (contribution: Registration) => { contributions.push(contribution); return () => {} } },
+  }
+  let nextDraft = 1
   const ctx = {
     locale: { bind: () => (key: string) => key, register: () => () => {} },
     sessions: {
       list: { getSnapshot: () => ({ byId }) },
-      scope: (id: string) => (id === 'child-side' || id === 'child-fork' ? { scoped: id } : undefined),
+      scope: (id: string) => (id === 'child-side' || id === 'child-fork' || id === 'child-side-fork' ? { scoped: id } : undefined),
       subagentAddress: (id: string) => (id === 'child-side'
         ? { childSessionId: 'child-side', parentSessionId: 'session-1', mode: 'continuable' }
         : undefined),
@@ -143,8 +177,18 @@ export async function loadClient(): Promise<ClientHarness> {
             quotes.push(text)
             return true
           },
+          addAttachments: (ids: string[]) => {
+            const accepted = composer.acceptsAttachments
+            attachments.push({ ids, accepted })
+            return accepted
+          },
         }),
       },
+      createDrafts: (sessionId: string, files: File[], uploadImages: boolean) => {
+        drafts.push({ sessionId, files, uploadImages })
+        return files.map(file => ({ kind: 'image', id: `draft-${nextDraft++}`, file }))
+      },
+      releaseDraftAttachments: (list: unknown[]) => { released.push(list) },
     },
     sidebarRight: {
       openTab: (kind: string) => { opened.push(`tab:${kind}`) },
@@ -183,10 +227,17 @@ export async function loadClient(): Promise<ClientHarness> {
       },
     },
     effect: (body: () => () => void) => body(),
+    // Cordis scopes: the harness runs the body at once with the same context,
+    // and `get` answers from the optional services above.
+    inject: (_deps: string[], body: (scope: unknown) => void) => { body(ctx); return ctx },
+    get: (name: string) => optional[name],
   }
+  for (const name of options.without ?? []) delete optional[name]
   plugin.apply(ctx)
   return {
     plugin, registrations, components, closeHandlers, menus, calls, closed, notices, opened, openedResources, open, quotes, focused, toggled, responses,
+    contributions, drafts, released, attachments, composer, optional,
+    conversation: ctx.conversation as unknown as Record<string, unknown>,
     get rpcResult() { return rpc.result },
     set rpcResult(result: ClientHarness['rpcResult']) { rpc.result = result },
   }

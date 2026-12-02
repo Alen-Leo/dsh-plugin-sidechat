@@ -6,7 +6,7 @@
  */
 
 import { deepStrictEqual, strictEqual } from 'node:assert'
-import { describe, it } from 'node:test'
+import { afterEach, describe, it } from 'node:test'
 import { forkTab, loadClient, sideChatTab } from './client-harness.ts'
 
 type MenuAction = { id: string, danger?: boolean, separatorBefore?: boolean, run: () => Promise<void> }
@@ -159,3 +159,186 @@ describe('client bundle', () => {
       efforts: [{ id: 'high', name: 'High' }],
     })
   })
+
+describe('side conversation identity', () => {
+  it('offers its model chip only on an addressed side conversation, never on a session forked from one', async () => {
+    const harness = await loadClient()
+    const registration = harness.registrations.find(entry => entry.name === 'conversation.input.right')!
+    const { isSideChat } = (registration.inject as (sessionId: string) => { isSideChat: (id: string) => boolean })('child-side')
+    strictEqual(isSideChat('child-side'), true)
+    // Another backend's child is not a side conversation.
+    strictEqual(isSideChat('child-fork'), false)
+    // A fork copies the side conversation's log, so its label still reads
+    // "Side chat", but it is an ordinary session with no parent address: the
+    // shipped model selector serves it, and a second entry here would double it.
+    strictEqual(isSideChat('child-side-fork'), false)
+    strictEqual(isSideChat('session-1'), false)
+  })
+})
+
+describe('+ menu image action', () => {
+  /** The least element the picker and the style effect need from `document`. */
+  interface FakeElement {
+    readonly tag: string
+    setAttribute: () => void
+    textContent: string
+    remove: () => void
+    isConnected: boolean
+    type: string
+    accept: string
+    multiple: boolean
+    hidden: boolean
+    value: string
+    files: File[]
+    clicks: number
+    onchange?: () => void
+    click: () => void
+  }
+
+  /** Install a fake `document`; every element it creates is returned in creation order. */
+  function installDocument(): FakeElement[] {
+    const created: FakeElement[] = []
+    Object.assign(globalThis, {
+      document: {
+        createElement: (tag: string) => {
+          const element: FakeElement = {
+            tag, setAttribute: () => {}, textContent: '', remove: () => {}, isConnected: true,
+            type: '', accept: '', multiple: false, hidden: false, value: '', files: [], clicks: 0,
+            click: () => { element.clicks += 1 },
+          }
+          created.push(element)
+          return element
+        },
+        head: { append: () => {} },
+        body: { append: () => {} },
+      },
+    })
+    return created
+  }
+
+  afterEach(() => {
+    delete (globalThis as { document?: unknown }).document
+  })
+
+  /** The bundle's image contribution over `harness`. */
+  function imageAction(harness: Awaited<ReturnType<typeof loadClient>>) {
+    const contribution = harness.contributions.find(entry => entry.name === 'sidechat-image')
+    strictEqual((contribution?.ui as { kind?: string } | undefined)?.kind, 'action')
+    return contribution as unknown as {
+      label: () => string
+      description: () => string
+      icon: unknown
+      available: (session: { sessionId: string }) => boolean
+      ui: { run: (session: { sessionId: string }) => void }
+    }
+  }
+
+  const file = (type: string, name: string): File => ({ type, name } as unknown as File)
+
+  it('contributes "Add image" to the + menu, offered on a side conversation only', async () => {
+    const action = imageAction(await loadClient())
+    strictEqual(action.label(), 'image.add')
+    strictEqual(typeof action.description(), 'string')
+    strictEqual(typeof action.icon, 'function')
+    strictEqual(action.available({ sessionId: 'child-side' }), true)
+    // Not on the main session, another backend's child, or a fork of a side
+    // conversation: the shipped file action already serves ordinary sessions.
+    strictEqual(action.available({ sessionId: 'session-1' }), false)
+    strictEqual(action.available({ sessionId: 'child-fork' }), false)
+    strictEqual(action.available({ sessionId: 'child-side-fork' }), false)
+  })
+
+  it('registers nothing when the deployment has no command surface', async () => {
+    const harness = await loadClient({ without: ['commandUi'] })
+    deepStrictEqual(harness.contributions, [])
+    // The rest of the bundle still applied.
+    strictEqual(harness.components.has('conversation.input.right'), true)
+  })
+
+  it('files picked images into the side conversation\'s composer as inline drafts', async () => {
+    const created = installDocument()
+    const harness = await loadClient()
+    imageAction(harness).ui.run({ sessionId: 'child-side' })
+
+    const picker = created.find(element => element.tag === 'input')!
+    strictEqual(picker.accept, 'image/*')
+    strictEqual(picker.multiple, true)
+    strictEqual(picker.clicks, 1)
+    const png = file('image/png', 'shot.png')
+    picker.files = [png]
+    picker.onchange!()
+
+    // No upload: a side conversation's images travel inline with the prompt,
+    // and the composer prunes ids it cannot resolve, so they register with the
+    // conversation's own draft registry before they enter the input machine.
+    deepStrictEqual(harness.drafts, [{ sessionId: 'child-side', files: [png], uploadImages: false }])
+    deepStrictEqual(harness.attachments, [{ ids: ['draft-1'], accepted: true }])
+    deepStrictEqual(harness.released, [])
+    deepStrictEqual(harness.notices, [])
+    // The picker is reused, and its value reset so the same file can be picked again.
+    imageAction(harness).ui.run({ sessionId: 'child-side' })
+    strictEqual(created.filter(element => element.tag === 'input').length, 1)
+    strictEqual(picker.clicks, 2)
+    strictEqual(picker.value, '')
+  })
+
+  it('drops any other file with a notice, before it reaches the draft', async () => {
+    const created = installDocument()
+    const harness = await loadClient()
+    imageAction(harness).ui.run({ sessionId: 'child-side' })
+    const picker = created.find(element => element.tag === 'input')!
+
+    picker.files = [file('image/webp', 'a.webp'), file('application/pdf', 'paper.pdf')]
+    picker.onchange!()
+    // The runtime refuses a generic file on a subagent continuation.
+    deepStrictEqual(harness.drafts.map(draft => draft.files.map(picked => picked.name)), [['a.webp']])
+    picker.files = [file('application/pdf', 'paper.pdf')]
+    picker.onchange!()
+    deepStrictEqual(harness.drafts.map(draft => draft.files.map(picked => picked.name)), [['a.webp']])
+    deepStrictEqual(harness.notices.map(notice => notice.text), ['image.onlyImages', 'image.onlyImages'])
+    for (const notice of harness.notices) strictEqual(notice.success, false)
+  })
+
+  it('gives the drafts back while the composer is mid-submission, with a notice', async () => {
+    const created = installDocument()
+    const harness = await loadClient()
+    harness.composer.acceptsAttachments = false
+    imageAction(harness).ui.run({ sessionId: 'child-side' })
+    const picker = created.find(element => element.tag === 'input')!
+    picker.files = [file('image/png', 'shot.png')]
+    picker.onchange!()
+
+    deepStrictEqual(harness.attachments, [{ ids: ['draft-1'], accepted: false }])
+    // Refused ids never enter the draft, so their previews are released at once.
+    deepStrictEqual(harness.released.map(list => (list as Array<{ id: string }>).map(draft => draft.id)), [['draft-1']])
+    deepStrictEqual(harness.notices.map(notice => notice.text), ['image.busy'])
+  })
+
+  /** Pick `files` through the bundle's picker over `created`. */
+  async function pick(created: FakeElement[], harness: Awaited<ReturnType<typeof loadClient>>, ...files: File[]) {
+    imageAction(harness).ui.run({ sessionId: 'child-side' })
+    const picker = created.find(element => element.tag === 'input')!
+    picker.files = files
+    picker.onchange!()
+    return picker
+  }
+
+  it('reports a failure, releasing the drafts, when the session has no composer to take them', async () => {
+    const created = installDocument()
+    const harness = await loadClient()
+    const input = (harness.conversation as { input: { for: (scope: unknown) => unknown } }).input
+    input.for = () => { throw new Error('no input shell') }
+    await pick(created, harness, file('image/png', 'shot.png'))
+    deepStrictEqual(harness.released.map(list => (list as Array<{ id: string }>).map(draft => draft.id)), [['draft-1']])
+    deepStrictEqual(harness.notices.map(notice => notice.text), ['image.failure'])
+  })
+
+  it('reports a failure when the conversation service cannot register drafts', async () => {
+    const created = installDocument()
+    const harness = await loadClient()
+    delete harness.conversation.createDrafts
+    await pick(created, harness, file('image/png', 'shot.png'))
+    deepStrictEqual(harness.drafts, [])
+    deepStrictEqual(harness.notices.map(notice => notice.text), ['image.failure'])
+  })
+})
