@@ -58,7 +58,10 @@ export interface SideChatCreated {
  * is the carrier's cancellation).
  */
 export declare class SideChatService extends TypertRemoteService {
-    /** Model choices made while a side conversation was cold, applied when it starts. */
+    /**
+     * Model choices waiting for a side conversation's own log, applied when it
+     * starts: a choice made while it was cold, or the route picked at creation.
+     */
     private readonly pendingSelections;
     /** Permission presets chosen for a conversation that does not exist yet. */
     private readonly pendingPresets;
@@ -68,7 +71,8 @@ export declare class SideChatService extends TypertRemoteService {
      * @param agent - the session the conversation is opened from.
      * @param text - the first message.
      * @param selection - model route chosen for this conversation, or omission to
-     *   inherit the parent's current one.
+     *   inherit the parent's current one. Recorded on the child when it starts
+     *   (see {@link applyPendingSelection}); also passed as its creation options.
      * @param preset - permission preset chosen for this conversation, or omission
      *   to mirror the parent's.
      * @param inheritContext - `false` starts the conversation with no inherited
@@ -115,8 +119,16 @@ export declare class SideChatService extends TypertRemoteService {
      */
     applyPendingPreset(child: Agent): boolean;
     /**
-     * Apply a choice recorded while the side conversation was cold. Runs from
-     * `subagent/start`, before the first step can resolve a model.
+     * Apply a choice recorded before the side conversation's own log could take
+     * it. Runs from `subagent/start`, before the first step can resolve a model.
+     *
+     * Creation needs this as much as a cold resume does: the loop reads the
+     * session's `modelSelection` projection ahead of the creation options, and
+     * an inheriting child is seeded with the parent's log, whose `request/header`
+     * events fold into `lastUsed` — the parent's route. `agentOptions` alone is
+     * only the fallback for a blank child with nothing recorded. A recorded
+     * `model/selection` is `pending` and wins over both; the first `request/header`
+     * written under it then retires it, so a cold resume replays the choice.
      * @param child - the side conversation that just started.
      * @returns whether a pending choice was applied.
      */

@@ -8,8 +8,11 @@
 import { deepStrictEqual, strictEqual } from 'node:assert'
 import { describe, it } from 'node:test'
 import type { Context } from '@deepseek-ai/cordis'
-import type { Agent, PreStepDecision } from '@deepseek-ai/dsh-agent'
+import { AgentModel, modelSelectionProjectionDefinition } from '@deepseek-ai/dsh-agent'
+import type { Agent, AgentOptions, ModelSelection, PreStepDecision } from '@deepseek-ai/dsh-agent'
+import { ReasoningEffortId } from '@deepseek-ai/dsh-llm/brand'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
+import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import type { SubagentRunInfo } from '@deepseek-ai/dsh-subagent'
 import * as sidechat from '../lib/index.js'
 import { CUSTOM_PRESET } from '../lib/permission.js'
@@ -18,6 +21,39 @@ import { catalogRow, fakeAgent, installFakes, parentLog, sid, signal } from './h
 
 const started = (provider: string, id: string): SubagentRunInfo =>
   ({ runId: `run-${id}`, provider, parentSessionId: sid('parent'), id: sid(id), local: true }) as SubagentRunInfo
+
+/** A `request/header` event recording the route one request was built under. */
+const requestHeader = (config: ModelSelection): SessionEvent =>
+  ({ type: 'request/header', seq: 0, time: 0, data: { header: { config } } }) as unknown as SessionEvent
+
+/**
+ * A side conversation as the runtime materializes it: seeded with the parent's
+ * prefix, whose `request/header` events fold into the child's own
+ * `modelSelection` projection, and given `options` as its creation route. Its
+ * model is the real `AgentModel` over that fold, so `current()` is the route
+ * the loop would resolve for its first step.
+ * @param id - the child's session id.
+ * @param seed - the inherited prefix.
+ * @param options - the route passed to `agents.create`.
+ * @param ctx - the child's context.
+ * @returns the agent and the events its own log appended after the seed.
+ */
+function seededChild(id: string, seed: readonly SessionEvent[], options: AgentOptions, ctx: Context): { agent: Agent, own: SessionEvent[] } {
+  const own: SessionEvent[] = []
+  let state = modelSelectionProjectionDefinition.init({} as never, 0 as never)
+  for (const event of seed) state = modelSelectionProjectionDefinition.apply(state, event)
+  const session = {
+    header: { id, createdAt: 0, cwd: '/tmp/project', isSeeded: true },
+    snapshotEvents: () => [...seed, ...own],
+    append: (type: string, data: unknown) => {
+      const event = { type, seq: seed.length + own.length, time: 0, data } as unknown as SessionEvent
+      own.push(event)
+      state = modelSelectionProjectionDefinition.apply(state, event)
+    },
+  }
+  const model = new AgentModel(() => state, session as unknown as Session, options)
+  return { agent: { id, session, model, ctx } as unknown as Agent, own }
+}
 
 /** The runtime's settlement notice of child `sender`, as the manager delivers it to the parent. */
 const settlement = (sender: string): UserMessage => ({
@@ -93,6 +129,43 @@ describe('apply', () => {
     await fakes.ctx.parallel('subagent/start', started('sidechat', childSessionId))
 
     deepStrictEqual(switches, [{ id: childSessionId, name: 'danger-full-access' }])
+  })
+
+  it('starts the conversation on the model picked for it, not the route the inherited prefix last used', async () => {
+    const fakes = installFakes()
+    await fakes.ctx.plugin(sidechat)
+    const parent = fakeAgent('parent', parentLog(1))
+    fakes.live.set(sid('parent'), parent)
+    const picked = { provider: 'chosen', model: 'claude-side', reasoningEffort: ReasoningEffortId('high') }
+
+    const { childSessionId } = await fakes.ctx.sidechat.create(parent, 'hi', picked, undefined, undefined, signal())
+    // The seed is the parent's log: its last request/header names the main
+    // session's route, and the loop reads that fold ahead of the creation options.
+    const parentRoute = { provider: 'main', model: 'gpt-parent', reasoningEffort: ReasoningEffortId('low') }
+    const child = seededChild(childSessionId, [requestHeader(parentRoute)], fakes.calls.starts[0]!.agentOptions!, fakes.ctx)
+    deepStrictEqual(child.agent.model.current(), parentRoute, 'creation options alone leave the parent route in force')
+    fakes.live.set(childSessionId, child.agent)
+
+    await fakes.ctx.parallel('subagent/start', started('sidechat', childSessionId))
+
+    deepStrictEqual(child.agent.model.current(), picked)
+    deepStrictEqual(child.own.map(event => event.type), ['model/selection'])
+  })
+
+  it('leaves a conversation started without a pick on the route its prefix last used', async () => {
+    const fakes = installFakes()
+    await fakes.ctx.plugin(sidechat)
+    const parent = fakeAgent('parent', parentLog(1))
+    fakes.live.set(sid('parent'), parent)
+    const { childSessionId } = await fakes.ctx.sidechat.create(parent, 'hi', undefined, undefined, undefined, signal())
+    const parentRoute = { provider: 'main', model: 'gpt-parent' }
+    const child = seededChild(childSessionId, [requestHeader(parentRoute)], { provider: 'unused', model: 'fallback' }, fakes.ctx)
+    fakes.live.set(childSessionId, child.agent)
+
+    await fakes.ctx.parallel('subagent/start', started('sidechat', childSessionId))
+
+    deepStrictEqual(child.agent.model.current(), parentRoute)
+    deepStrictEqual(child.own, [])
   })
 
   it('marks a side conversation caller-delivered so its settlement never wakes the main conversation', async () => {
