@@ -75,23 +75,10 @@ export declare class SideChatService extends TypertRemoteService {
      *   (see {@link applyPendingSelection}); also passed as its creation options.
      * @param preset - permission preset chosen for this conversation, or omission
      *   to mirror the parent's.
-     * @param inheritContext - `false` starts the conversation with no inherited
-     *   history; omission inherits, and then the parent needs a completed turn.
      * @param signal - carrier cancellation.
      * @returns the child identity, for the `subagentchat` sidebar address.
      */
-    create(agent: Agent, text: string, selection: ModelSelection | undefined, preset: string | undefined, inheritContext: boolean | undefined, signal: AbortSignal): Promise<SideChatCreated>;
-    /**
-     * Record a model and reasoning choice for one side conversation. A live child
-     * records it durably on its own log, which the next step and every resume read;
-     * a cold child keeps the choice in memory until `subagent/start` applies it,
-     * because the runtime owns that log and exposes no cold write.
-     * @param agent - the parent session.
-     * @param childSessionId - the side conversation.
-     * @param selection - provider, model, and optional reasoning effort.
-     * @param signal - carrier cancellation.
-     */
-    selectModel(agent: Agent, childSessionId: SessionId, selection: ModelSelection, signal: AbortSignal): Promise<void>;
+    create(agent: Agent, text: string, selection: ModelSelection | undefined, preset: string | undefined, signal: AbortSignal): Promise<SideChatCreated>;
     /**
      * Validate one requested model route against the LLM registry.
      * @param selection - untrusted provider/model/effort intent.

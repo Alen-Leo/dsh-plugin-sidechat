@@ -10,13 +10,13 @@ import { describe, it } from 'node:test'
 import type { Context } from '@deepseek-ai/cordis'
 import { AgentModel, modelSelectionProjectionDefinition } from '@deepseek-ai/dsh-agent'
 import type { Agent, AgentOptions, ModelSelection, PreStepDecision } from '@deepseek-ai/dsh-agent'
-import { ReasoningEffortId } from '@deepseek-ai/dsh-llm/brand'
+import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import type { SubagentRunInfo } from '@deepseek-ai/dsh-subagent'
 import * as sidechat from '../lib/index.js'
 import { CUSTOM_PRESET } from '../lib/permission.js'
-import { SIDECHAT_CONTEXT, SIDECHAT_CONTEXT_BLANK } from '../lib/provider.js'
+import { SIDECHAT_CONTEXT } from '../lib/provider.js'
 import { catalogRow, fakeAgent, installFakes, parentLog, sid, signal } from './helpers.ts'
 
 const started = (provider: string, id: string): SubagentRunInfo =>
@@ -74,6 +74,8 @@ describe('apply', () => {
     const fakes = installFakes()
     const fiber = await fakes.ctx.plugin(sidechat)
     strictEqual(fakes.calls.providers.map(provider => provider.name).join(), 'sidechat')
+    strictEqual(fakes.calls.providers[0]!.continuable, true)
+    strictEqual(fakes.calls.providers[0]!.inheritsParentContext, true)
     strictEqual(typeof fakes.ctx.sidechat.create, 'function')
     await fiber.dispose()
     strictEqual(fakes.calls.providers.length, 0)
@@ -124,7 +126,7 @@ describe('apply', () => {
     const parent = fakeAgent('parent', parentLog(1))
     fakes.live.set(sid('parent'), parent)
 
-    const { childSessionId } = await fakes.ctx.sidechat.create(parent, 'hi', undefined, 'danger-full-access', undefined, signal())
+    const { childSessionId } = await fakes.ctx.sidechat.create(parent, 'hi', undefined, 'danger-full-access', signal())
     fakes.live.set(childSessionId, fakeAgent(childSessionId, [], fakes.ctx))
     await fakes.ctx.parallel('subagent/start', started('sidechat', childSessionId))
 
@@ -138,7 +140,7 @@ describe('apply', () => {
     fakes.live.set(sid('parent'), parent)
     const picked = { provider: 'chosen', model: 'claude-side', reasoningEffort: ReasoningEffortId('high') }
 
-    const { childSessionId } = await fakes.ctx.sidechat.create(parent, 'hi', picked, undefined, undefined, signal())
+    const { childSessionId } = await fakes.ctx.sidechat.create(parent, 'hi', picked, undefined, signal())
     // The seed is the parent's log: its last request/header names the main
     // session's route, and the loop reads that fold ahead of the creation options.
     const parentRoute = { provider: 'main', model: 'gpt-parent', reasoningEffort: ReasoningEffortId('low') }
@@ -157,7 +159,7 @@ describe('apply', () => {
     await fakes.ctx.plugin(sidechat)
     const parent = fakeAgent('parent', parentLog(1))
     fakes.live.set(sid('parent'), parent)
-    const { childSessionId } = await fakes.ctx.sidechat.create(parent, 'hi', undefined, undefined, undefined, signal())
+    const { childSessionId } = await fakes.ctx.sidechat.create(parent, 'hi', undefined, undefined, signal())
     const parentRoute = { provider: 'main', model: 'gpt-parent' }
     const child = seededChild(childSessionId, [requestHeader(parentRoute)], { provider: 'unused', model: 'fallback' }, fakes.ctx)
     fakes.live.set(childSessionId, child.agent)
@@ -205,27 +207,11 @@ describe('apply', () => {
     deepStrictEqual(await step(fakes.ctx, parent, [side]), { kind: 'enter', messages: [side] })
   })
 
-  it('frames a blank side conversation without claiming inherited history', async () => {
-    const fakes = installFakes()
-    await fakes.ctx.plugin(sidechat)
-    const parent = fakeAgent('parent', parentLog(1))
-    fakes.live.set(sid('parent'), parent)
-    const { childSessionId } = await fakes.ctx.sidechat.create(parent, 'hi', undefined, undefined, false, signal())
-    // A blank child carries no fork prefix; its own header records that.
-    const child = fakeAgent(childSessionId, [], fakes.ctx)
-    ;(child.session.header as { isSeeded: boolean }).isSeeded = false
-    fakes.live.set(childSessionId, child)
-
-    await fakes.ctx.parallel('subagent/start', started('sidechat', childSessionId))
-
-    deepStrictEqual(fakes.contexts, [{ name: 'sidechat:framing', text: SIDECHAT_CONTEXT_BLANK }])
-  })
-
   it('deletes the side conversations of an archived session', async () => {
     const fakes = installFakes()
     await fakes.ctx.plugin(sidechat)
     const parent = fakeAgent('parent', parentLog(1))
-    const { childSessionId } = await fakes.ctx.sidechat.create(parent, 'hi', undefined, undefined, undefined, signal())
+    const { childSessionId } = await fakes.ctx.sidechat.create(parent, 'hi', undefined, undefined, signal())
     fakes.live.delete(childSessionId)
     fakes.catalogs.set(sid('parent'), [catalogRow('parent', childSessionId)])
 

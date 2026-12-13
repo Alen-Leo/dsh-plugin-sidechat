@@ -16,7 +16,7 @@ import { rm } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent'
-import { ReasoningEffortId } from '@deepseek-ai/dsh-llm/brand'
+import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type { SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import type {} from '@deepseek-ai/dsh-session-query'
@@ -24,9 +24,7 @@ import type { SubagentDescriptorData } from '@deepseek-ai/dsh-subagent'
 import { foldSubagentDescriptor } from '@deepseek-ai/dsh-subagent'
 import type {} from '@deepseek-ai/dsh-storage-domain'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
-import {
-  completedTurnPrefix, forgetSeedChoice, isSideChatDescriptor, rememberSeedChoice, SIDECHAT_PROVIDER, sideChatLabel,
-} from './provider.ts'
+import { completedTurnPrefix, isSideChatDescriptor, SIDECHAT_PROVIDER, sideChatLabel } from './provider.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
@@ -119,8 +117,6 @@ export class SideChatService extends TypertRemoteService {
    *   (see {@link applyPendingSelection}); also passed as its creation options.
    * @param preset - permission preset chosen for this conversation, or omission
    *   to mirror the parent's.
-   * @param inheritContext - `false` starts the conversation with no inherited
-   *   history; omission inherits, and then the parent needs a completed turn.
    * @param signal - carrier cancellation.
    * @returns the child identity, for the `subagentchat` sidebar address.
    */
@@ -130,15 +126,13 @@ export class SideChatService extends TypertRemoteService {
     text: string,
     selection: ModelSelection | undefined,
     preset: string | undefined,
-    inheritContext: boolean | undefined,
     signal: AbortSignal,
   ): Promise<SideChatCreated> {
     const prompt = text.trim()
     if (prompt === '') {
       throw new RemoteError('sidechat/invalid-prompt', 'the first message must not be empty', {})
     }
-    const inherit = inheritContext ?? true
-    if (inherit && completedTurnPrefix(agent).length === 0) {
+    if (completedTurnPrefix(agent).length === 0) {
       throw new RemoteError(
         'sidechat/no-context',
         'the session has no completed turn yet, so there is no context to inherit',
@@ -151,7 +145,6 @@ export class SideChatService extends TypertRemoteService {
     // reach `subagent/start` and the provider: all run inside this call, before
     // it returns.
     const childId = randomUUID() as unknown as SessionId
-    rememberSeedChoice(childId, inherit)
     if (agentOptions !== undefined) this.pendingSelections.set(childId, agentOptions)
     if (chosenPreset !== undefined) this.pendingPresets.set(childId, chosenPreset)
     try {
@@ -168,37 +161,10 @@ export class SideChatService extends TypertRemoteService {
       })
       return { childSessionId: activation.childId }
     } catch (error: unknown) {
-      forgetSeedChoice(childId)
       this.pendingSelections.delete(childId)
       this.pendingPresets.delete(childId)
       throw error
     }
-  }
-
-  /**
-   * Record a model and reasoning choice for one side conversation. A live child
-   * records it durably on its own log, which the next step and every resume read;
-   * a cold child keeps the choice in memory until `subagent/start` applies it,
-   * because the runtime owns that log and exposes no cold write.
-   * @param agent - the parent session.
-   * @param childSessionId - the side conversation.
-   * @param selection - provider, model, and optional reasoning effort.
-   * @param signal - carrier cancellation.
-   */
-  @Remote({ resources: { session: (_agent, childSessionId) => childSessionId } })
-  async selectModel(agent: Agent, childSessionId: SessionId, selection: ModelSelection, signal: AbortSignal): Promise<void> {
-    if (!await this.owns(agent, childSessionId)) {
-      throw new RemoteError('sidechat/not-side-chat', 'not a side conversation of this session', { childSessionId })
-    }
-    signal.throwIfAborted()
-    const selected = await this.resolveRoute(selection)
-    signal.throwIfAborted()
-    const child = this.ctx.agents.get(childSessionId)
-    if (child !== undefined) {
-      child.model.select(selected)
-      return
-    }
-    this.pendingSelections.set(childSessionId, selected)
   }
 
   /**

@@ -10,7 +10,6 @@ import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, it, mock } from 'node:test'
-import { ReasoningEffortId } from '@deepseek-ai/dsh-llm/brand'
 import { SETTLE_TIMEOUT_MS, SideChatService } from '../lib/service.js'
 import { catalogRow, fakeAgent, installFakes, parentLog, sid, signal, withProvider } from './helpers.ts'
 
@@ -31,7 +30,7 @@ async function boot(completed = 2) {
 
 /** Create a side conversation and materialize its transcript below `root`. */
 async function sideChatWithTranscript(fakes: Awaited<ReturnType<typeof boot>>, root: string) {
-  const { childSessionId } = await fakes.service.create(fakes.parent, 'Why exclude the open turn?', undefined, undefined, undefined, signal())
+  const { childSessionId } = await fakes.service.create(fakes.parent, 'Why exclude the open turn?', undefined, undefined, signal())
   const transcript = join(root, childSessionId, 'session.v4.jsonl.zstd')
   await mkdir(join(root, childSessionId))
   await Promise.all([
@@ -45,19 +44,19 @@ async function sideChatWithTranscript(fakes: Awaited<ReturnType<typeof boot>>, r
 describe('create', () => {
   it('rejects a blank first message without starting anything', async () => {
     const fakes = await boot()
-    await rejects(fakes.service.create(fakes.parent, '   \n ', undefined, undefined, undefined, signal()), { code: 'sidechat/invalid-prompt' })
+    await rejects(fakes.service.create(fakes.parent, '   \n ', undefined, undefined, signal()), { code: 'sidechat/invalid-prompt' })
     strictEqual(fakes.calls.starts.length, 0)
   })
 
   it('rejects a session without a completed turn', async () => {
     const fakes = await boot(0)
-    await rejects(fakes.service.create(fakes.parent, 'hello', undefined, undefined, undefined, signal()), { code: 'sidechat/no-context' })
+    await rejects(fakes.service.create(fakes.parent, 'hello', undefined, undefined, signal()), { code: 'sidechat/no-context' })
     strictEqual(fakes.calls.starts.length, 0)
   })
 
   it('starts a caller-delivered fork child labelled with the first message', async () => {
     const fakes = await boot()
-    const { childSessionId } = await fakes.service.create(fakes.parent, '  Why exclude the open turn? ', undefined, undefined, undefined, signal())
+    const { childSessionId } = await fakes.service.create(fakes.parent, '  Why exclude the open turn? ', undefined, undefined, signal())
     const start = fakes.calls.starts[0]!
     strictEqual(start.provider, 'sidechat')
     strictEqual(start.parent, fakes.parent)
@@ -72,7 +71,7 @@ describe('create', () => {
 describe('stop', () => {
   it('ignores children of other backends', async () => {
     const fakes = await boot()
-    const childId = await fakes.service.create(fakes.parent, 'hi', undefined, undefined, undefined, signal()).then(created => created.childSessionId)
+    const childId = await fakes.service.create(fakes.parent, 'hi', undefined, undefined, signal()).then(created => created.childSessionId)
     withProvider(fakes, childId, 'fork')
     await fakes.service.stop(fakes.parent, childId, signal())
     strictEqual(fakes.calls.interrupts.length, 0)
@@ -80,14 +79,14 @@ describe('stop', () => {
 
   it('ignores children of another parent', async () => {
     const fakes = await boot()
-    const childId = await fakes.service.create(fakes.parent, 'hi', undefined, undefined, undefined, signal()).then(created => created.childSessionId)
+    const childId = await fakes.service.create(fakes.parent, 'hi', undefined, undefined, signal()).then(created => created.childSessionId)
     await fakes.service.stop(fakeAgent('someone-else', parentLog(1)), childId, signal())
     strictEqual(fakes.calls.interrupts.length, 0)
   })
 
   it('interrupts a running side conversation and waits for its agent to leave', async () => {
     const fakes = await boot()
-    const childId = await fakes.service.create(fakes.parent, 'hi', undefined, undefined, undefined, signal()).then(created => created.childSessionId)
+    const childId = await fakes.service.create(fakes.parent, 'hi', undefined, undefined, signal()).then(created => created.childSessionId)
     await fakes.service.stop(fakes.parent, childId, signal())
     deepStrictEqual(fakes.calls.interrupts, [childId])
     strictEqual(fakes.live.has(childId), false)
@@ -97,7 +96,7 @@ describe('stop', () => {
 
   it('needs nothing for a cold side conversation', async () => {
     const fakes = await boot()
-    const childId = await fakes.service.create(fakes.parent, 'hi', undefined, undefined, undefined, signal()).then(created => created.childSessionId)
+    const childId = await fakes.service.create(fakes.parent, 'hi', undefined, undefined, signal()).then(created => created.childSessionId)
     fakes.live.delete(childId)
     await fakes.service.stop(fakes.parent, childId, signal())
     strictEqual(fakes.calls.interrupts.length, 0)
@@ -106,7 +105,7 @@ describe('stop', () => {
   it('gives up when the interrupted conversation keeps running', async () => {
     mock.timers.enable({ apis: ['setTimeout'] })
     const fakes = await boot()
-    const childId = await fakes.service.create(fakes.parent, 'hi', undefined, undefined, undefined, signal()).then(created => created.childSessionId)
+    const childId = await fakes.service.create(fakes.parent, 'hi', undefined, undefined, signal()).then(created => created.childSessionId)
     // This child ignores the interrupt: pending inbox work would keep it resident.
     fakes.interruptImmune.add(childId)
     const stopping = fakes.service.stop(fakes.parent, childId, signal())
@@ -120,7 +119,7 @@ describe('stop', () => {
 describe('remove', () => {
   it('refuses children that are not side conversations of the session', async () => {
     const fakes = await boot()
-    const childId = await fakes.service.create(fakes.parent, 'hi', undefined, undefined, undefined, signal()).then(created => created.childSessionId)
+    const childId = await fakes.service.create(fakes.parent, 'hi', undefined, undefined, signal()).then(created => created.childSessionId)
     withProvider(fakes, childId, 'fork')
     await rejects(fakes.service.remove(fakes.parent, childId, signal()), { code: 'sidechat/not-side-chat' })
     strictEqual(fakes.calls.cacheDeletes.length, 0)
@@ -182,83 +181,23 @@ describe('removeArchived', () => {
   })
 })
 
-describe('selectModel', () => {
-  it('records the choice on a live side conversation, with its reasoning effort', async () => {
-    const fakes = await boot()
-    const selected: unknown[] = []
-    fakes.ctx.reflect.provide('llm', { resolveCallConfig: async () => ({}) } as never)
-    const childId = await fakes.service.create(fakes.parent, 'hi', undefined, undefined, undefined, signal()).then(created => created.childSessionId)
-    fakes.live.set(childId, fakeAgent(childId, [], undefined, selection => selected.push(selection)))
-
-    await fakes.service.selectModel(fakes.parent, childId, { provider: 'p', model: 'm', reasoningEffort: ReasoningEffortId('high') }, signal())
-
-    deepStrictEqual(selected, [{ provider: 'p', model: 'm', reasoningEffort: ReasoningEffortId('high') }])
-  })
-
-  it('keeps a cold side conversation\'s choice until it starts again, and applies it once', async () => {
-    const fakes = await boot()
-    const childId = await fakes.service.create(fakes.parent, 'hi', undefined, undefined, undefined, signal()).then(created => created.childSessionId)
-    fakes.live.delete(childId)
-
-    await fakes.service.selectModel(fakes.parent, childId, { provider: 'p', model: 'm' }, signal())
-
-    const selected: unknown[] = []
-    const child = fakeAgent(childId, [], undefined, selection => selected.push(selection))
-    strictEqual(fakes.service.applyPendingSelection(child), true)
-    deepStrictEqual(selected, [{ provider: 'p', model: 'm' }])
-    // Applied exactly once: the next activation has nothing pending.
-    strictEqual(fakes.service.applyPendingSelection(child), false)
-    deepStrictEqual(selected.length, 1)
-  })
-
-  it('refuses another parent\'s child and an incomplete selection', async () => {
-    const fakes = await boot()
-    const childId = await fakes.service.create(fakes.parent, 'hi', undefined, undefined, undefined, signal()).then(created => created.childSessionId)
-    await rejects(
-      fakes.service.selectModel(fakeAgent('someone-else', parentLog(1)), childId, { provider: 'p', model: 'm' }, signal()),
-      { code: 'sidechat/not-side-chat' },
-    )
-    await rejects(fakes.service.selectModel(fakes.parent, childId, { provider: ' ', model: 'm' }, signal()), { code: 'gateway/bad-request' })
-  })
-
-  it('reports a route the Host cannot resolve', async () => {
-    const fakes = await boot()
-    fakes.ctx.reflect.provide('llm', { resolveCallConfig: async () => { throw new Error('no such model') } } as never)
-    const childId = await fakes.service.create(fakes.parent, 'hi', undefined, undefined, undefined, signal()).then(created => created.childSessionId)
-    await rejects(fakes.service.selectModel(fakes.parent, childId, { provider: 'p', model: 'gone' }, signal()), { code: 'sidechat/model-unavailable' })
-    strictEqual(fakes.service.applyPendingSelection(fakeAgent(childId, [])), false)
-  })
-})
-
 describe('create with a model route', () => {
   it('starts the conversation on the model it was given, and leaves the route to inherit otherwise', async () => {
     const fakes = await boot()
     fakes.ctx.reflect.provide('llm', { resolveCallConfig: async () => ({}) } as never)
 
-    await fakes.service.create(fakes.parent, 'hi', { provider: 'p', model: 'm' }, undefined, undefined, signal())
+    await fakes.service.create(fakes.parent, 'hi', { provider: 'p', model: 'm' }, undefined, signal())
     deepStrictEqual(fakes.calls.starts[0]!.agentOptions, { provider: 'p', model: 'm' })
 
-    await fakes.service.create(fakes.parent, 'again', undefined, undefined, undefined, signal())
+    await fakes.service.create(fakes.parent, 'again', undefined, undefined, signal())
     strictEqual(fakes.calls.starts[1]!.agentOptions, undefined)
   })
 
   it('refuses a creation route the Host cannot resolve, before anything starts', async () => {
     const fakes = await boot()
     fakes.ctx.reflect.provide('llm', { resolveCallConfig: async () => { throw new Error('no such model') } } as never)
-    await rejects(fakes.service.create(fakes.parent, 'hi', { provider: 'p', model: 'gone' }, undefined, undefined, signal()), { code: 'sidechat/model-unavailable' })
+    await rejects(fakes.service.create(fakes.parent, 'hi', { provider: 'p', model: 'gone' }, undefined, signal()), { code: 'sidechat/model-unavailable' })
     strictEqual(fakes.calls.starts.length, 0)
-  })
-})
-
-describe('create with a blank context', () => {
-  it('starts without a completed parent turn when the context is not inherited', async () => {
-    const fakes = await boot(0)
-    const { childSessionId } = await fakes.service.create(fakes.parent, 'hello', undefined, undefined, false, signal())
-    strictEqual(fakes.calls.starts.length, 1)
-    strictEqual(fakes.calls.starts[0]!.childId, childSessionId)
-    // The same parent cannot start an inheriting conversation.
-    await rejects(fakes.service.create(fakes.parent, 'again', undefined, undefined, true, signal()), { code: 'sidechat/no-context' })
-    await rejects(fakes.service.create(fakes.parent, 'again', undefined, undefined, undefined, signal()), { code: 'sidechat/no-context' })
   })
 })
 
@@ -272,7 +211,7 @@ describe('create with a permission preset', () => {
       set: (session: { header: { id: string } }, name: string) => { switches.push({ id: session.header.id, name }) },
     } as never)
 
-    const { childSessionId } = await fakes.service.create(fakes.parent, 'hi', undefined, 'danger-full-access', undefined, signal())
+    const { childSessionId } = await fakes.service.create(fakes.parent, 'hi', undefined, 'danger-full-access', signal())
     strictEqual(fakes.calls.starts[0]!.childId, childSessionId)
     strictEqual(fakes.service.applyPendingPreset(fakeAgent(childSessionId, [])), true)
     deepStrictEqual(switches, [{ id: childSessionId, name: 'danger-full-access' }])
@@ -283,12 +222,12 @@ describe('create with a permission preset', () => {
 
   it('refuses a preset this deployment does not offer, before anything starts', async () => {
     const fakes = await boot()
-    await rejects(fakes.service.create(fakes.parent, 'hi', undefined, 'workspace-write', undefined, signal()), { code: 'sidechat/preset-unavailable' })
+    await rejects(fakes.service.create(fakes.parent, 'hi', undefined, 'workspace-write', signal()), { code: 'sidechat/preset-unavailable' })
     fakes.ctx.reflect.provide('permissionPresets', {
       names: ['read-only'], current: () => 'custom', set: () => {},
     } as never)
-    await rejects(fakes.service.create(fakes.parent, 'hi', undefined, 'workspace-write', undefined, signal()), { code: 'sidechat/preset-unavailable' })
-    await rejects(fakes.service.create(fakes.parent, 'hi', undefined, 'auto', undefined, signal()), { code: 'sidechat/preset-unavailable' })
+    await rejects(fakes.service.create(fakes.parent, 'hi', undefined, 'workspace-write', signal()), { code: 'sidechat/preset-unavailable' })
+    await rejects(fakes.service.create(fakes.parent, 'hi', undefined, 'auto', signal()), { code: 'sidechat/preset-unavailable' })
     strictEqual(fakes.calls.starts.length, 0)
   })
 })

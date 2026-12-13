@@ -1,6 +1,6 @@
 /**
- * Provider and label rules: the seed boundary, the label excerpt, and the
- * descriptor marker.
+ * Provider contract and durable marker rules: the continuable declaration, the
+ * completed-turn boundary, the fixed label, and the descriptor marker.
  * @module dsh-plugin-sidechat/tests/provider
  */
 
@@ -8,9 +8,9 @@ import { deepStrictEqual, strictEqual } from 'node:assert'
 import { describe, it } from 'node:test'
 import { foldSubagentDescriptor } from '@deepseek-ai/dsh-subagent'
 import {
-  completedTurnPrefix, isSideChatDescriptor, rememberSeedChoice, SIDECHAT_LABEL_PREFIX, sideChatLabel, sideChatProvider,
+  completedTurnPrefix, isSideChatDescriptor, SIDECHAT_LABEL_PREFIX, sideChatLabel, sideChatProvider,
 } from '../lib/provider.js'
-import { event, fakeAgent, parentLog, signal, sid } from './helpers.ts'
+import { event, fakeAgent, parentLog } from './helpers.ts'
 
 describe('completedTurnPrefix', () => {
   it('returns every event through the last turn/end', () => {
@@ -32,35 +32,12 @@ describe('completedTurnPrefix', () => {
 })
 
 describe('sideChatProvider', () => {
-  it('seeds a child with the completed prefix and inherits context', async () => {
-    const seed = await sideChatProvider.prepareContinuable!({
-      sessionId: sid('c'), cwd: '/tmp', parent: fakeAgent('p', parentLog(1, true)), signal: signal(),
-    })
-    strictEqual(seed.seed?.length, 4)
+  it('declares the local continuable contract and inherits the parent context', () => {
+    strictEqual(sideChatProvider.name, 'sidechat')
+    strictEqual(sideChatProvider.continuable, true)
     strictEqual(sideChatProvider.inheritsParentContext, true)
-  })
-
-  it('starts blank when the creation asked for no inherited history', async () => {
-    rememberSeedChoice(sid('blank'), false)
-    const spec = await sideChatProvider.prepareContinuable!({
-      sessionId: sid('blank'), cwd: '/tmp', parent: fakeAgent('p', parentLog(1)), signal: signal(),
-    })
-    deepStrictEqual(spec, {})
-  })
-
-  it('inherits by default, even when another creation asked for a blank one', async () => {
-    rememberSeedChoice(sid('other'), false)
-    const spec = await sideChatProvider.prepareContinuable!({
-      sessionId: sid('inherit'), cwd: '/tmp', parent: fakeAgent('p', parentLog(1)), signal: signal(),
-    })
-    strictEqual(spec.seed?.length, 4)
-  })
-
-  it('starts a child fresh when the parent has no completed turn', async () => {
-    const seed = await sideChatProvider.prepareContinuable!({
-      sessionId: sid('c'), cwd: '/tmp', parent: fakeAgent('p', []), signal: signal(),
-    })
-    deepStrictEqual(seed, {})
+    strictEqual(sideChatProvider.start, undefined)
+    strictEqual('prepareContinuable' in sideChatProvider, false)
   })
 })
 

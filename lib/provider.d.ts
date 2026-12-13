@@ -2,14 +2,15 @@
  * The `sidechat` subagent backend and the durable markers that identify a
  * side conversation.
  *
- * A side conversation is a continuable child of the current session seeded
- * with the parent's completed turns — the same seed rule as the shipped fork
- * backend — so it inherits the conversation context and stays out of the
- * workspace list like every other subagent child.
+ * A side conversation is a continuable child of the current session that
+ * inherits the parent's completed turns — the subagent manager forks that
+ * prefix because {@link sideChatProvider.inheritsParentContext} is set — so it
+ * joins the conversation context and stays out of the workspace list like
+ * every other subagent child.
  * @module dsh-plugin-sidechat/provider
  */
 import type { Agent } from '@deepseek-ai/dsh-agent';
-import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session';
+import type { SessionEvent } from '@deepseek-ai/dsh-session';
 import type { SubagentDescriptorData, SubagentProvider } from '@deepseek-ai/dsh-subagent';
 /** Provider name recorded in every side conversation's descriptor. */
 export declare const SIDECHAT_PROVIDER = "sidechat";
@@ -29,15 +30,9 @@ export declare const SIDECHAT_LABEL_PREFIX = "Side chat";
  */
 export declare function completedTurnPrefix(parent: Agent): SessionEvent[];
 /**
- * Record whether the next conversation under `childId` inherits its parent's
- * completed turns.
- * @param childId - the reserved child identity.
- * @param inherit - `false` starts the conversation with no inherited history.
+ * The registered backend: local continuable children whose history the
+ * subagent manager forks from the parent's last completed turn.
  */
-export declare function rememberSeedChoice(childId: SessionId, inherit: boolean): void;
-/** Drop a choice whose creation failed, so its id can be reused. */
-export declare function forgetSeedChoice(childId: SessionId): void;
-/** The registered backend: continuable children, seeded with the parent's completed turns unless the user asked for a blank one. */
 export declare const sideChatProvider: SubagentProvider;
 /**
  * The durable label of one side conversation: the fixed prefix, nothing else.
@@ -58,8 +53,3 @@ export declare function isSideChatDescriptor(descriptor: SubagentDescriptorData 
  * routes denials to a delegating agent that does not exist here.
  */
 export declare const SIDECHAT_CONTEXT: string;
-/**
- * Framing of a side conversation the user started with a blank context: the
- * same standing as {@link SIDECHAT_CONTEXT}, without the inherited history.
- */
-export declare const SIDECHAT_CONTEXT_BLANK: string;

@@ -38,7 +38,6 @@ describe('client bundle', () => {
       harness.registrations.filter(entry => typeof entry.name === 'string').map(entry => `${entry.name}#${entry.key ?? entry.id}`).sort(),
       [
         'conversation.chat.text-interaction#quote',
-        'conversation.input.right#sidechat-model',
         'conversation.session.header.utilities#sidechat-open',
         'sidebar.right.pane.tab#dsh-plugin-sidechat',
         'sidebar.right.pane.tab.title#@deepseek-ai/dsh-client-ui-subagent',
@@ -110,15 +109,15 @@ describe('client bundle', () => {
   })
 })
 
-  it('sends the first message with the model, permission and context picked in the panel', async () => {
+  it('sends the first message with the model and permission picked in the panel', async () => {
     const harness = await loadClient()
     const registration = harness.registrations.find(entry => entry.name === 'sidebar.right.pane.tab')!
     const inject = (registration.inject as (sessionId: string) => {
-      create: (text: string, selection?: unknown, preset?: unknown, inherit?: unknown) => Promise<unknown>
+      create: (text: string, selection?: unknown, preset?: unknown) => Promise<unknown>
     })('session-1')
 
-    await inject.create('hello', { provider: 'p', model: 'm', reasoningEffort: 'high' }, 'danger-full-access', false)
-    // Omission keeps the inheritance default: the fields are absent, not undefined.
+    await inject.create('hello', { provider: 'p', model: 'm', reasoningEffort: 'high' }, 'danger-full-access')
+    // Omitted picks leave the fields out of the payload, not set to undefined.
     await inject.create('plain')
 
     deepStrictEqual(harness.calls, [
@@ -129,28 +128,27 @@ describe('client bundle', () => {
           text: 'hello',
           selection: { provider: 'p', model: 'm', reasoningEffort: 'high' },
           preset: 'danger-full-access',
-          inheritContext: false,
         },
       },
       { endpoint: 'sidechat/create', args: { agentId: 'session-1', text: 'plain' } },
     ])
   })
 
-  it('reads the model catalog once for the model chip, with gateway-shaped arguments', async () => {
+  it('reads the model catalog once for the start panel, with gateway-shaped arguments', async () => {
     const harness = await loadClient()
-    harness.responses['session/modelCatalog'] = {
+    harness.responses['models/catalog'] = {
       ok: true,
       value: { groups: [{ id: 'prov', name: 'Prov', models: [{ id: 'deep', name: 'Deep', reasoning: { efforts: [{ id: 'high', name: 'High' }] } }] }] },
     }
-    const registration = harness.registrations.find(entry => entry.name === 'conversation.input.right')!
+    const registration = harness.registrations.find(entry => entry.name === 'sidebar.right.pane.tab')!
     const inject = (registration.inject as (sessionId: string) => {
       loadModels: () => void
       hooks: { models: { getSnapshot: () => Map<string, unknown> } }
-    })('child-side')
+    })('session-1')
     inject.loadModels()
     inject.loadModels()
     await new Promise(resolve => setTimeout(resolve, 0))
-    deepStrictEqual(harness.calls, [{ endpoint: 'session/modelCatalog', args: {} }])
+    deepStrictEqual(harness.calls, [{ endpoint: 'models/catalog', args: {} }])
     deepStrictEqual(inject.hooks.models.getSnapshot().get('prov/deep'), {
       provider: 'prov',
       id: 'deep',
@@ -158,22 +156,6 @@ describe('client bundle', () => {
       providerName: 'Prov',
       efforts: [{ id: 'high', name: 'High' }],
     })
-  })
-
-describe('side conversation identity', () => {
-  it('offers its model chip only on an addressed side conversation, never on a session forked from one', async () => {
-    const harness = await loadClient()
-    const registration = harness.registrations.find(entry => entry.name === 'conversation.input.right')!
-    const { isSideChat } = (registration.inject as (sessionId: string) => { isSideChat: (id: string) => boolean })('child-side')
-    strictEqual(isSideChat('child-side'), true)
-    // Another backend's child is not a side conversation.
-    strictEqual(isSideChat('child-fork'), false)
-    // A fork copies the side conversation's log, so its label still reads
-    // "Side chat", but it is an ordinary session with no parent address: the
-    // shipped model selector serves it, and a second entry here would double it.
-    strictEqual(isSideChat('child-side-fork'), false)
-    strictEqual(isSideChat('session-1'), false)
-  })
 })
 
 describe('+ menu image action', () => {
@@ -252,7 +234,7 @@ describe('+ menu image action', () => {
     const harness = await loadClient({ without: ['commandUi'] })
     deepStrictEqual(harness.contributions, [])
     // The rest of the bundle still applied.
-    strictEqual(harness.components.has('conversation.input.right'), true)
+    strictEqual(harness.components.has('sidebar.right.pane.tab'), true)
   })
 
   it('files picked images into the side conversation\'s composer as inline drafts', async () => {
